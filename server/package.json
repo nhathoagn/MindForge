@@ -1,0 +1,27 @@
+{
+  "name": "mindforge-personal",
+  "version": "0.1.0",
+  "description": "Personal single-user reimplementation of MindForge core: design-document store with releases plus a gated task workflow, exposed over MCP, a CLI, and a REST API.",
+  "type": "module",
+  "bin": {
+    "mindforge": "src/cli/main.ts"
+  },
+  "scripts": {
+    "mcp": "node src/mcp/main.ts",
+    "cli": "node src/cli/main.ts",
+    "api": "node src/api/main.ts",
+    "test": "node test/smoke.ts",
+    "check": "tsc --noEmit"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@hono/node-server": "1.19.19",
+    "@modelcontextprotocol/sdk": "1.27.1",
+    "hono": "4.13.23",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "typescript": "5.9.3"
+  }
+}

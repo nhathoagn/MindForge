@@ -1,9 +1,9 @@
-// cli.ts — lối vào cho BA và người duyệt. Agent dùng MCP; người dùng dùng CLI này.
-// Chạy: node src/cli.ts <lệnh> [tham số]. Database: MF_DB hoặc ~/.mindforge/mindforge.db
+// cli/main.ts — lối vào cho BA và người duyệt. Agent dùng MCP; người dùng dùng CLI này.
+// Chạy: node src/cli/main.ts <lệnh> [tham số]. Database: MF_DB hoặc ~/.mindforge/mindforge.db
 import type { DatabaseSync } from "node:sqlite";
-import { openDb } from "./db.ts";
-import { importDocument, listDocuments, mapDocument, releaseDocument, specDocument } from "./documents.ts";
-import { answerFinding, listFindings, rejectFinding } from "./findings.ts";
+import { openDb } from "../core/db.ts";
+import { importDocument, listDocuments, mapDocument, releaseDocument, specDocument } from "../core/documents.ts";
+import { answerFinding, listFindings, rejectFinding } from "../core/findings.ts";
 import {
   addBlocker,
   approvePlan,
@@ -15,7 +15,7 @@ import {
   rejectPlan,
   reopenTask,
   taskByCode,
-} from "./tasks.ts";
+} from "../core/tasks.ts";
 
 function out(data: unknown): void {
   process.stdout.write(JSON.stringify(data, null, 2) + "\n");
@@ -248,7 +248,7 @@ export function runCli(db: DatabaseSync, argv: string[]): void {
   process.exit(group ? 1 : 0);
 }
 
-if (typeof process.argv[1] === "string" && /(?:^|[\\/])cli\.ts$/.test(process.argv[1])) {
+if (typeof process.argv[1] === "string" && /(?:^|[\\/])main\.ts$/.test(process.argv[1])) {
   try {
     runCli(openDb(), process.argv.slice(2));
   } catch (err) {

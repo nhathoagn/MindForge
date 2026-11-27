@@ -2,8 +2,9 @@
 // Luồng: import doc → task bị chặn vì chưa release → release → rebase → start_work
 // → plan → duyệt bằng CLI → evidence (kèm ca outsideFiles bị từ chối) → report_result
 // → done. Chạy: node test/smoke.ts
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -30,7 +31,7 @@ function assert(cond: boolean, label: string, detail?: unknown): void {
 
 // CLI output được parse một lần ở boundary; hàm trả về unknown, caller chọn schema.
 function cli(args: string[]): { code: number; stdout: string; json: unknown } {
-  const res = spawnSync(process.execPath, [join(root, "src", "cli.ts"), ...args], {
+  const res = spawnSync(process.execPath, [join(root, "src", "cli", "main.ts"), ...args], {
     env,
     encoding: "utf8",
     cwd: root,
@@ -162,7 +163,7 @@ Amounts round to 2 decimal places, half up.
   const client = new Client({ name: "smoke-test", version: "0.0.1" });
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: [join(root, "src", "server.ts")],
+    args: [join(root, "src", "mcp", "main.ts")],
     env: { MF_DB: dbPath, PATH: process.env.PATH ?? "" },
     cwd: root,
     stderr: "pipe",
@@ -385,6 +386,150 @@ The delivery date must be at least 7 days after the order date.
   // 16. get_guide
   const guide = zGuide.parse(await call("get_guide", { topic: "evidence" }));
   assert(guide.guide.length > 100, "get_guide returns evidence guide");
+
+  // 17. REST API trên cùng core: spawn server thật, đi một vòng task qua HTTP
+  const apiPort = 18000 + Math.floor(Math.random() * 2000);
+  const apiProc = spawn(process.execPath, [join(root, "src", "api", "main.ts")], {
+    env: { ...env, MF_PORT: String(apiPort) },
+    cwd: root,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  try {
+    let apiUp = false;
+    for (let i = 0; i < 50; i++) {
+      try {
+        const r = await fetch(`http://localhost:${apiPort}/api/health`);
+        if (r.ok) {
+          apiUp = true;
+          break;
+        }
+      } catch {
+        await sleep(100);
+      }
+    }
+    assert(apiUp, "REST API health endpoint responds");
+
+    const zCreated = z.object({ code: z.string(), status: z.string().optional() }).passthrough();
+
+    const docsRes = await fetch(`http://localhost:${apiPort}/api/documents`);
+    const docsList = z.array(z.object({ code: z.string() }).passthrough()).parse(await docsRes.json());
+    assert(
+      docsList.some((d) => d.code === "ORD-101") && docsList.some((d) => d.code === "COMMON-DATES"),
+      "API lists imported documents",
+    );
+
+    const searchRes = await fetch(`http://localhost:${apiPort}/api/search`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ queries: ["fiscal year"] }),
+    });
+    const apiSearch = zSearch.parse(await searchRes.json());
+    assert(
+      apiSearch.passages.some((p) => p.documentCode === "COMMON-DATES"),
+      "API full-text search works over shared core",
+    );
+
+    // một vòng task hoàn chỉnh qua HTTP: new → start → plan → approve → evidence → result → done
+    const newTask = zCreated.parse(
+      await (
+        await fetch(`http://localhost:${apiPort}/api/tasks`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ intent: "API roundtrip", scopeDocuments: ["ORD-101"], code: "T-API" }),
+        })
+      ).json(),
+    );
+    assert(newTask.code === "T-API", "API creates task");
+    const startApi = z.object({ ready: z.literal(true) }).passthrough().parse(
+      await (
+        await fetch(`http://localhost:${apiPort}/api/tasks/T-API/start`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: "{}",
+        })
+      ).json(),
+    );
+    // ORD-101 có release mới hơn baseline của task mới tạo? không — task tạo sau release v2 nên baseline = 2
+    assert(startApi.ready === true, "API start_work ready for fresh task", startApi);
+
+    const planApi = zPlan.parse(
+      await (
+        await fetch(`http://localhost:${apiPort}/api/tasks/T-API/plans`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            summary: "api test plan",
+            willDo: ["nothing real"],
+            wontDo: [],
+            specRefs: ["ORD-101#validation"],
+            risk: "low",
+            files: ["src/api-test.ts"],
+          }),
+        })
+      ).json(),
+    );
+    const apiPlanId = planApi.planId;
+    assert(typeof apiPlanId === "number" && planApi.status === "pending", "API plan pending (reviewer policy)");
+    if (typeof apiPlanId !== "number") throw new Error("no api planId");
+
+    const approveRes = await fetch(`http://localhost:${apiPort}/api/tasks/T-API/plans/${apiPlanId}/approve`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ note: "looks fine" }),
+    });
+    assert(approveRes.ok, "API approves plan");
+
+    const evApi = zEvidence.parse(
+      await (
+        await fetch(`http://localhost:${apiPort}/api/tasks/T-API/evidence`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            planId: apiPlanId,
+            coverage: [{ section: "validation", status: "DONE", proof: "test evidence" }],
+          }),
+        })
+      ).json(),
+    );
+    assert(evApi.accepted === true, "API accepts evidence");
+
+    const resultRes = zReport.parse(
+      await (
+        await fetch(`http://localhost:${apiPort}/api/tasks/T-API/result`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ summary: "api roundtrip complete" }),
+        })
+      ).json(),
+    );
+    assert(resultRes.status === "in_review", "API report_result moves to in_review");
+
+    const doneRes = zCreated.parse(
+      await (
+        await fetch(`http://localhost:${apiPort}/api/tasks/T-API/done`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: "{}",
+        })
+      ).json(),
+    );
+    assert(doneRes.status === "done", "API closes task");
+
+    // shape sai → 400 có message, không phải 500
+    const badRes = await fetch(`http://localhost:${apiPort}/api/tasks`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ nope: true }),
+    });
+    assert(badRes.status === 400, "API rejects invalid body with 400");
+
+    // không tìm thấy → 404
+    const missRes = await fetch(`http://localhost:${apiPort}/api/documents/NOPE/spec`);
+    assert(missRes.status === 404, "API returns 404 for unknown document");
+
+  } finally {
+    apiProc.kill();
+  }
 
   await client.close();
   rmSync(tmp, { recursive: true, force: true });

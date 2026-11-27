@@ -135,12 +135,13 @@ Chặn: blockedBy chưa xong · tài liệu chưa release · scope có release m
 Đã chốt: khối A + C trước, chỉ full-text search, project ở `D:\code\mindforge-personal`.
 
 - Node 24 + TypeScript (chạy `.ts` trực tiếp), `node:sqlite` với FTS5 trigram (đã kiểm chứng: substring tiếng Nhật hit đúng, negative control không hit), `@modelcontextprotocol/sdk@1.27.1`, `zod@3.25.76`.
-- Một core service, hai lối vào: MCP server (stdio, giữ tên + tham số tool như MindForge) và CLI cho BA/người duyệt.
+- Backend (`server/`): một core service (`src/core/`), ba lối vào: MCP server (stdio, `src/mcp/main.ts`), CLI (`src/cli/main.ts`), REST API (Hono, `src/api/main.ts`, port `MF_PORT` hoặc 8787).
+- Frontend (`web/`): Next.js 16 App Router, server component + server actions, gọi REST API qua `lib/api.ts`. Hai package độc lập — FE không import code BE, giao tiếp duy nhất qua HTTP.
 - Tài liệu là file `.md`; draft đọc trực tiếp từ file nguồn, release = snapshot bất biến vào SQLite (version, nội dung, hash section).
-- Sau này: REST API trên cùng core, web UI Next.js + React Flow cho khối B.
-- Test: `test/smoke.ts` gọi tool qua MCP client thật + CLI spawn thật, kết quả parse qua zod schema ở boundary.
+- Sau này: khối B (màn + đồ thị) — React Flow trong `web/`, endpoint mới trong `server/src/api/`.
+- Test: `server/test/smoke.ts` gọi tool qua MCP client thật + CLI spawn thật + REST API spawn thật, kết quả parse qua zod schema ở boundary.
 
-Trạng thái 2026-11-27: **bản A + C + D chạy xong**. 17 tool MCP (`map_document`, `spec_document`, `search_documents`, `find_document_conflicts`, `document_images`, `get_my_tasks`, `get_task`, `start_work`, `submit_plan`, `approve_plan`, `get_gate`, `submit_evidence`, `report_review`, `report_result`, `propose_finding`, `get_guide`, `release_document`) và CLI đầy đủ. Kiểm chứng: `tsc --noEmit` sạch; `node test/smoke.ts` 35/35 checks pass, gồm các ca chặn unreleased/changedScopes/outsideFiles, auto-approve, duplicate plan, xung đột tài liệu 5-vs-7 ngày.
+Trạng thái 2026-11-27 (sau tách FE/BE): backend ở `server/`, frontend Next.js ở `web/` (trang Overview/Documents/Tasks/Findings/Conflicts/Search, server actions cho release/approve/reject/rebase/done/answer). Kiểm chứng: `server` tsc sạch + smoke 47/47; `web` tsc sạch + `next build` xanh 9 route; verify runtime bằng trình duyệt thật: bấm Approve trên UI duyệt plan qua REST API, trang document render markdown, đã sửa bug JSX render số 0.
 
 Quyết định thiết kế riêng của bản personal (khác/chưa có ở MindForge gốc):
 - Đơn người dùng: không workspace/project/member/plan, không xác thực; DB mặc định `~/.mindforge/mindforge.db`, đổi bằng `MF_DB`.

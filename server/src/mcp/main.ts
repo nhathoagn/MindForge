@@ -1,19 +1,19 @@
-// server.ts — MCP server qua stdio. Mỗi tool là một hàm mỏng gọi core; output là JSON text.
-// Chạy: node src/server.ts  (hoặc npm run mcp). Database: MF_DB hoặc ~/.mindforge/mindforge.db
+// mcp/main.ts — MCP server qua stdio. Mỗi tool là một hàm mỏng gọi core; output là JSON text.
+// Chạy: node src/mcp/main.ts (hoặc npm run mcp). Database: MF_DB hoặc ~/.mindforge/mindforge.db
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { openDb } from "./db.ts";
+import { openDb } from "../core/db.ts";
 import {
   documentByCode,
   documentImages,
   mapDocument,
   releaseDocument,
   specDocument,
-} from "./documents.ts";
-import { findDocumentConflicts, searchDocuments } from "./docsearch.ts";
-import { proposeFinding } from "./findings.ts";
-import { getGuide, GUIDE_TOPICS } from "./guides.ts";
+} from "../core/documents.ts";
+import { findDocumentConflicts, searchDocuments } from "../core/docsearch.ts";
+import { proposeFinding } from "../core/findings.ts";
+import { getGuide, GUIDE_TOPICS } from "../core/guides.ts";
 import {
   approvePlan,
   getGate,
@@ -25,7 +25,7 @@ import {
   submitEvidence,
   submitPlan,
   taskByCode,
-} from "./tasks.ts";
+} from "../core/tasks.ts";
 
 const INSTRUCTIONS = `Personal design-knowledge base with a gated task workflow.
 
@@ -329,7 +329,7 @@ async function main(): Promise<void> {
   await server.connect(new StdioServerTransport());
 }
 
-if (typeof process.argv[1] === "string" && /(?:^|[\\/])server\.ts$/.test(process.argv[1])) {
+if (typeof process.argv[1] === "string" && /(?:^|[\\/])main\.ts$/.test(process.argv[1])) {
   main().catch((err) => {
     console.error(err);
     process.exit(1);

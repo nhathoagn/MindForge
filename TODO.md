@@ -9,20 +9,20 @@ Phạm vi bản đầu: khối A (kho tài liệu) + C (luồng task có gate) +
 - [x] `.gitignore` (node_modules, *.db)
 
 ## Core
-- [x] `src/db.ts` — mở SQLite, schema (documents, releases, tasks, task_scopes, task_blockers, plans, evidences, findings, fts_sections + fts_index trigram)
-- [x] `src/markdown.ts` — parse section theo heading ATX, anchor slug, hash sha256-16
-- [x] `src/documents.ts` — import file .md, draft đọc từ file nguồn, release snapshot + hash section, nạp FTS, `map_document` / `spec_document` / `document_images`
-- [x] `src/docsearch.ts` — `search_documents` (FTS trigram + unreleased draft scan) và `find_document_conflicts` (value + table)
-- [x] `src/findings.ts` — `propose_finding`, trả lời/từ chối qua CLI, đóng finding khi release đổi section
-- [x] `src/tasks.ts` — máy trạng thái OPEN→IN_PROGRESS→IN_REVIEW→DONE, đủ tool khối C, luật chặn (blockedBy, unreleased, changedScopes, outsideFiles), assessedRisk, auto-approve policy assignee
-- [x] `src/guides.ts` — text `get_guide` tự viết (overview, workflow, plan, evidence, finding, review, 6 lens)
+- [x] `server/src/core/db.ts` — mở SQLite, schema (documents, releases, tasks, task_scopes, task_blockers, plans, evidences, findings, fts_sections + fts_index trigram)
+- [x] `server/src/core/markdown.ts` — parse section theo heading ATX, anchor slug, hash sha256-16
+- [x] `server/src/core/documents.ts` — import file .md, draft đọc từ file nguồn, release snapshot + hash section, nạp FTS, `map_document` / `spec_document` / `document_images`
+- [x] `server/src/core/docsearch.ts` — `search_documents` (FTS trigram + unreleased draft scan) và `find_document_conflicts` (value + table)
+- [x] `server/src/core/findings.ts` — `propose_finding`, trả lời/từ chối qua CLI, đóng finding khi release đổi section
+- [x] `server/src/core/tasks.ts` — máy trạng thái OPEN→IN_PROGRESS→IN_REVIEW→DONE, đủ tool khối C, luật chặn (blockedBy, unreleased, changedScopes, outsideFiles), assessedRisk, auto-approve policy assignee
+- [x] `server/src/core/guides.ts` — text `get_guide` tự viết (overview, workflow, plan, evidence, finding, review, 6 lens)
 
 ## Lối vào
-- [x] `src/server.ts` — MCP server stdio, 17 tool (A: 5, C: 9, D: 2, release_document: 1), instructions tự viết
-- [x] `src/cli.ts` — `doc import|release|list|show`, `task new|list|show|approve|reject|gate|rebase|done|reopen|block`, `finding list|answer|reject`
-
+- [x] `server/src/mcp/main.ts` — MCP server stdio, 17 tool (A: 5, C: 9, D: 2, release_document: 1), instructions tự viết
+- [x] `server/src/cli/main.ts` — `doc import|release|list|show`, `task new|list|show|approve|reject|gate|rebase|done|reopen|block`, `finding list|answer|reject`
+- [x] `server/src/api/main.ts` — REST API (Hono) trên cùng core: documents/tasks/plans/evidence/findings/guides, zod validate body, 400/404 đúng
 ## Kiểm chứng
-- [x] `test/smoke.ts` — MCP client thật qua stdio + CLI spawn thật: 35 checks, 0 failures (2026-11-27)
+- [x] `server/test/smoke.ts` — MCP client thật qua stdio + CLI spawn thật: 35 checks, 0 failures (2026-11-27)
 - [x] `tsc --noEmit` sạch
 - [x] FTS5 trigram tìm được substring tiếng Nhật (positive + negative control)
 - [x] Cập nhật `docs/mindforge-research.md` §8 trạng thái; commit
