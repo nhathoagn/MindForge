@@ -17,6 +17,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <Link href="/">Overview</Link>
             <Link href="/documents">Documents</Link>
             <Link href="/tasks">Tasks</Link>
+            <Link href="/screens">Screens</Link>
+            <Link href="/map">System Map</Link>
             <Link href="/findings">Findings</Link>
             <Link href="/conflicts">Conflicts</Link>
             <Link href="/search">Search</Link>

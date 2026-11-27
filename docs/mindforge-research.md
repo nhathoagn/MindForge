@@ -141,7 +141,7 @@ Chặn: blockedBy chưa xong · tài liệu chưa release · scope có release m
 - Sau này: khối B (màn + đồ thị) — React Flow trong `web/`, endpoint mới trong `server/src/api/`.
 - Test: `server/test/smoke.ts` gọi tool qua MCP client thật + CLI spawn thật + REST API spawn thật, kết quả parse qua zod schema ở boundary.
 
-Trạng thái 2026-11-27 (sau tách FE/BE): backend ở `server/`, frontend Next.js ở `web/` (trang Overview/Documents/Tasks/Findings/Conflicts/Search, server actions cho release/approve/reject/rebase/done/answer). Kiểm chứng: `server` tsc sạch + smoke 47/47; `web` tsc sạch + `next build` xanh 9 route; verify runtime bằng trình duyệt thật: bấm Approve trên UI duyệt plan qua REST API, trang document render markdown, đã sửa bug JSX render số 0.
+Trạng thái 2026-11-27 (rewrite NestJS+Postgres, xong khối A+B+C+D): backend `server/` chuyển sang NestJS DI + PostgreSQL (pg_trgm FTS), runner tsx (Node 24 không transform decorators; mọi inject phải @Inject tường minh vì esbuild không emit paramtypes). Khối B xong: screens/transitions + 6 tool MCP (list/map/spec/map_system/map_impact/screen_images) + CLI CSV import + REST endpoints. Frontend `web/`: thêm trang Screens (list+detail) và System Map (SVG pan/zoom tự viết, click node navigate). Kiểm chứng: `server` tsc sạch + smoke 55/55 (Postgres thật, database riêng mỗi lần chạy); `web` tsc sạch + next build xanh 11 route; verify runtime bằng trình duyệt: map render module/edge/label, click node điều hướng, form thêm transition qua server action, deprecate end-to-end.
 
 Quyết định thiết kế riêng của bản personal (khác/chưa có ở MindForge gốc):
 - Đơn người dùng: không workspace/project/member/plan, không xác thực; DB mặc định `~/.mindforge/mindforge.db`, đổi bằng `MF_DB`.
@@ -156,3 +156,116 @@ Quyết định thiết kế riêng của bản personal (khác/chưa có ở Mi
 - Phân việc + review: [maidan](https://glama.ai/mcp/servers/david-engelmann/maidan/tools/submit_plan), [taskqueue-mcp](https://github.com/chriscarrollsmith/taskqueue-mcp), [plan-mode-mcp](https://glama.ai/mcp/servers/billy12151/plan-mode-mcp).
 - Kho tài liệu: [shivam0912/mcp-server](https://github.com/shivam0912/mcp-server) (TS SDK + SQLite), [mcp-documentation-server](https://github.com/andrea9293/mcp-documentation-server), [KnowledgeMCP](https://github.com/Tejasainadhreddy/KnowledgeMCP).
 - Danh sách tổng hợp: [awesome-spec-driven-development](https://github.com/aazh2026/awesome-spec-driven-development).
+
+## 10. Khảo sát UI chi tiết (2026-11-27, tài khoản hoangnn@jgt.demo)
+
+Dạo trực tiếp web UI đã đăng nhập. Mục tiêu: cách design các thành phần trong một màn hình + list chức năng đầy đủ + kiểm chứng luồng task end-to-end bằng một task thử nghiệm (TASK-001).
+
+### 10.1. Pattern design chung trong một màn hình
+
+**Khung trang (app shell):**
+- Sidebar icon thu nhỏ bên trái (floating, collapsible): 5 icon theo thứ tự Projects / Documents / Screens / System Map / Tasks; icon trang hiện tại có nền sáng (active state). Không có label text.
+- Header: nút Toggle Sidebar → cụm avatar thành viên workspace (HO, JO) → breadcrumb `Workspace A > JGT > <Trang> [> <Chi tiết>]`; chip phụ ngay sau tiêu đề breadcrumb thể hiện loại + trạng thái đối tượng (`Design doc`, `In use`, `Detail`).
+- Cụm action phải header thay đổi theo loại trang (icon-only, có tooltip aria-label). Cố định ở cuối: Notifications, Language, Appearance (dark/light), avatar user.
+- Quick search: input ở đầu trang list với phím tắt `/`; gõ là lọc trực tiếp danh sách (không mở overlay).
+- Toàn bộ UI dark theme, shadcn/ui + Radix + lucide icon.
+
+**Trang danh sách (Documents/Screens/Tasks) cùng một khuôn:**
+1. Thanh toolbar: search input (rộng, bên trái) → các dropdown lọc (Select nhỏ) → nút secondary (Import/Import CSV) → nút primary trắng (`New Page`/`New screen`/`New task`, có icon `+`).
+2. Bảng trong card bo góc, header cột có mũi tên sort ở mọi cột. Hàng hover mới lộ action phụ (ví dụ icon thùng rác archive ở Documents).
+3. Footer phân trang: `1–10 of 274` + `Rows per page` + `1 / 28` + 4 nút first/prev/next/last.
+4. Ý nghĩa cột: mã định danh mono màu muted; tên đậm + dòng phụ mờ (loại, alias trích trong nội dung); cột trạng thái dùng icon tick xanh (released: `v2` xanh mint) vs icon tròn mờ (`Not released`); người tạo là avatar tròn initials; ngày dạng `Nov 27, 2026`.
+5. Trạng thái rỗng: một dòng text mờ giữa bảng (`No tasks yet. Create one with "New task".`).
+
+**Trang chi tiết — hai mô hình khác nhau:**
+- Document detail: nội dung là editor WYSIWYG inline (Slate — `data-slate-node`), chỉnh trực tiếp trên trang; có drag handle 6 chấm bên trái heading; spellcheck underline đỏ; title lớn trên cùng + dòng collapsible `Design doc v2`; sidebar mini-outline cạnh phải (tick dọc). Action header: Version history, Evidence, Comments, AI assistant (⌘J), New task (búa), Document actions (⋯: Copy link / Copy content / Duplicate / Small text / Full width / Paper color / Export / Move to archive), Help, Focus mode.
+- Screen detail: hai cột — trái là mô tả + khung UI lớn bo góc (trống: `No UI attached yet — add an image or a Figma link` + nút `Add UI`); phải panel `Context`: Tasks, Documents (card doc có nút ✕ detach + nút `Attach document`), Sub-screens, dưới cùng Comments (textarea + checkbox `Needs a decision` + nút Comment). Action header: AI, New task, Add sub-screen, Edit screen, Mark as no longer used, Help, Focus mode.
+
+**System Map:** canvas React Flow full-width; toolbar overlay nổi trên canvas: search, Filter, Descriptions, Arrange, text `Hidden: 8 deprecated`, số liệu `216/224 screens · 131 transitions` + `100% knowledge coverage` bên phải. Node nhóm theo module, node con: tên + `mã · LOẠI` + chip `Entry`/`Changed`. Control zoom +/−/fit góc trái dưới. Banner pill nổi giữa dưới: `Since your last review: 1 screens · 0 transitions changed` + nút `Mark reviewed`.
+
+**Dialog/modal pattern (Radix, căn giữa, nền mờ):** tiêu đề + một câu mô tả mờ → form dọc, label ngoài input → nút Cancel (ghost) + action chính (trắng) góc phải dưới. Task detail cũng là dialog modal trên trang list (không phải route riêng): đầu là `CODE · ● Status` + tên + intent; trái là History/Plan/Evidence/Waits for; phải là metadata 2 cột nhãn-giá trị (Assignee, Start/Due date, Issue, Created, Covers); chân là một câu quy tắc (`Nobody started it yet…`, `The creator or an owner closes a task.`) + cụm nút hành động theo state.
+
+**Xác nhận destructive/quan trọng:** dialog lồng hiện checklist điều kiện (bullet xanh = đạt, bullet vàng = cảnh báo) + textarea bắt buộc điền lý do + Back / Yes, close as done. Không xóa cứng bất cứ thứ gì: documents thì `Move to archive`, screens thì `Mark as no longer used`, task thì `Cancel task`/`Close as done`.
+
+**Phản hồi trạng thái:** chip/biểu tượng nhất quán — tròn màu theo trạng thái (xám Open, xanh dương In progress, vàng Waiting for review, xanh lá Done); `Next step` luôn viết theo vai: `You: start the work` / `You: continue the work` / `You: review the result` / `Nothing more`.
+
+### 10.2. List chức năng đầy đủ
+
+**Tài khoản & workspace**
+- Đăng nhập/đăng ký email+password; user menu; Language; Appearance; Notifications.
+- Projects list (search, card project: avatar initials, vai trò, mô tả, ngày tạo); Plan & usage (bảng limit/used, cảnh báo đỏ khi chạm hạn mức).
+
+**Documents**
+- List: search title/code (`/`), lọc type, lọc `Work left`, lọc trạng thái Active/Archive; sort từng cột; phân trang; import; tạo New Page; archive (hover row).
+- Detail: editor WYSIWYG; version history; evidence; comments; AI panel (⌘J) với câu gợi ý sẵn + ô chat + expand; new task gắn doc; document actions (copy link/content, duplicate, small text, full width, paper color, export, archive); focus mode; help; mini-outline; release/versioning (v2, v6…).
+
+**Screens**
+- List: search, lọc type (Detail/List/Report/Input), lọc group module, checkbox multi-select, Import CSV, New screen.
+- Detail: mô tả, khung UI (ảnh/Figma link), attach/detach documents, sub-screens, comments + `Needs a decision`, add sub-screen, edit screen, mark as no longer used (deprecated), new task gắn screen.
+
+**System Map**
+- Đồ thị màn theo module, transition có direction; search screens, filter, bật/tắt descriptions, arrange (auto-layout), ẩn deprecated; zoom/pan/fit; export PNG; edit; knowledge coverage %; review tracking (`Since your last review` + Mark reviewed).
+
+**Tasks (web)**
+- List/Timeline; search code/intent/scope/person; sort; New task (intent, name, chọn documents bắt buộc ≥1, screens/tables optional, assignee, start/due date).
+- Task dialog: start work, edit, cancel (khi chưa start); sau start: plan&evidence panel hiển thị plan r1 (summary, will/won't, risk + assessedRisk + risk reasons, based-on-sections), Reject/Approve plan ngay trên web; evidence hiển thị commits + coverage từng section (Done/Partial + proof); report result; send back; mark done với checklist + lý do bắt buộc; follow-up task sau khi done; history đầy đủ mọi bước kèm ai làm + lúc nào.
+
+**MCP (agent)**: 22 tool như §5 — đọc tài liệu/màn/đồ thị 2 lớp map/spec, search, conflicts, impact, và toàn bộ gate workflow.
+
+### 10.3. Kiểm chứng luồng task end-to-end (TASK-001, đã chạy thật)
+
+```
+New task (web) → Open · "You: start the work"
+  Start (web)  → In progress · gate NEEDS_PLAN (MCP start_work ready:true, policy ASSIGNEE)
+  submit_plan (MCP) → PLAN_SUBMITTED · autoApproved:false · assessedRisk MEDIUM
+    (risk lên MEDIUM vì files `none/**` bị coi là covers whole repository — pattern files phải là folder thật)
+  Approve plan (web, nút trong dialog) → APPROVED · decisionChannel WEB
+  submit_evidence (MCP: commitSha + coverage DONE/section + checks) → EVIDENCE_SUBMITTED
+  report_result (MCP, noMrReason) → IN_REVIEW · web "Waiting for review · You: review the result"
+  Mark done (web) → checklist điều kiện + lý do → Done · "Nothing more" · chỉ còn nút Follow-up task
+```
+
+Quan sát quan trọng:
+- `wontDo` của submit_plan là `[{item, reason}]`, `specRefs[].section` là anchor trong outline của start_work; `harnessVersion` bắt buộc khớp.
+- approve_plan có thể làm trên web (web decision) hoặc MCP (cần người thật xác nhận).
+- Close-as-done có cảnh báo vàng khi plan khai files nhưng không có merge request — không chặn, nhưng bắt điền lý do.
+
+### 10.4. Về việc xóa task
+
+**MindForge không có khái niệm xóa task** — cả web UI lẫn 22 tool MCP đều không có delete. Cách duy nhất là `Cancel task` trước khi start (trạng thái huỷ, vẫn nằm trong list); task đã start/done không thể loại khỏi hệ thống. TASK-001 thử nghiệm được đóng ở trạng thái **Done** với intent và lý do đóng ghi rõ "task khảo sát thử nghiệm, sẽ xóa sau" trong chính nội dung của nó. Đây là quyết định thiết kế cần cân nhắc cho bản personal: giữ audit trail bất biến (như gốc) hay thêm xóa cứng cho task rác.
+
+## 11. So sánh với bản personal (2026-11-27)
+
+Đối chiếu UI gốc đã khảo sát (§10) với `D:\code\mindforge-personal` hiện tại.
+
+**Đã ngang hoặc đủ dùng:**
+- MCP: đủ 22 tool gốc, thêm `release_document` (23). REST API đủ endpoint cho mọi thao tác hiện có.
+- Tasks: máy trạng thái + gate đầy đủ qua REST/MCP; web đã có approve/reject plan, rebase khi scope đổi, done/reopen.
+- Screens: filter module/type/status, upsert form, detail có transitions + impact + link/detach document + deprecate; CSV import (CLI).
+- Map: render node/edge/label, pan/zoom/click navigate, form thêm transition, legend.
+- Riêng có mà gốc không làm trên UI: trang Findings (answer/reject), trang Conflicts, trang Search full-text.
+
+**Thiếu — nên bổ sung theo độ ưu tiên:**
+
+| Ưu tiên | Chức năng gốc còn thiếu | Hiện trạng personal |
+|---|---|---|
+| Cao | Import document từ web | chỉ CLI `doc import` |
+| Cao | Task: hiển thị evidence đã nộp (commits, coverage từng section + proof, checks) trên trang chi tiết | chỉ có số lượng `evidenceCount` |
+| Cao | Task: history đầy đủ (ai, lúc nào, bước nào) | không có — bảng event chưa expose ra UI |
+| Cao | Edit metadata document/screens/task từ web (title, mô tả, assignee, due) | không có form edit; task không sửa được sau khi tạo |
+| Trung | Documents: search/sort/phân trang/lọc trạng thái (`Work left`) | bảng tĩnh, không lọc |
+| Trung | Release flow giàu thông tin: version history, diff giữa hai release, badge `edited since release` có so sánh | có badge edited nhưng không xem diff/history |
+| Trung | Close-as-done có checklist điều kiện + lý do bắt buộc | một nút `Close task (done)` không xác nhận |
+| Trung | Task: assignee/due date khi tạo; blockedBy (`Waits for`); cancel task; follow-up task | tạo chỉ có intent + gate + scopes; không cancel/blockedBy/follow-up |
+| Trung | Screen: khung ảnh UI / Figma link, comments `Needs a decision`, sub-screens | có uiLink dạng text; không comments/sub-screens |
+| Trung | Map: toolbar search/filter/arrange/descriptions, banner `Since your last review` + Mark reviewed, export PNG, ẩn deprecated theo toggle | không có; deprecated hiển thị viền đứt cố định |
+| Thấp | Quick search toàn cục (document/screen/task một ô) | có trang Search nhưng chỉ tài liệu, không gộp entity |
+| Thấp | AI assistant panel + câu hỏi gợi ý | không có (bản personal có thể không cần — agent chính là AI) |
+| Thấp | Dark theme hoàn chỉnh, breadcrumb, focus mode, notifications | UI tối giản server-rendered |
+
+**Cố ý bỏ (thiết kế single-user, không cần đuổi theo):** workspace/project/member/role, Plan & usage, login/auth, news/issue tracker tích hợp, small text/paper color/full width (document cosmetics), export content, duplicate document.
+
+**Lưu ý tương thích hành vi gốc đáng copy:**
+- `assessedRisk` của gốc nâng risk khi `files` phủ cả repo — bản personal đã có heuristic riêng nhưng chưa có rule "covers whole repository".
+- Gốc không cho xóa task — chỉ cancel/close; personal hiện cũng chưa có cancel. Chốt: giữ audit bất biến, thêm cancel trước-start thay vì delete.
+- Web gốc render task detail dạng modal trên list; personal dùng route riêng `/tasks/[code]` — chấp nhận được cho bản đơn giản.

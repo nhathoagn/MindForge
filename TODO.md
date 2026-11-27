@@ -1,36 +1,41 @@
 # TODO — mindforge-personal
 
-Phạm vi bản đầu: khối A (kho tài liệu) + C (luồng task có gate) + D (finding/guide), MCP stdio + CLI. Không làm REST API, web UI, khối B (màn/đồ thị).
+Phạm vi hiện tại: khối A (kho tài liệu) + B (màn/đồ thị) + C (luồng task có gate) + D (finding/guide),
+trên NestJS + PostgreSQL. Lối vào: MCP stdio + CLI + REST API + web UI Next.js.
 
 ## Khung project
 - [x] `git init`, cài `@modelcontextprotocol/sdk@1.27.1`, `zod@3.25.76`, `typescript@5.9.3`, `@types/node`
-- [x] `package.json`: `"type": "module"`, scripts `mcp` / `cli` / `test` / `check`
-- [x] `tsconfig.json` (module nodenext, noEmit — Node 24 chạy `.ts` trực tiếp)
-- [x] `.gitignore` (node_modules, *.db)
+- [x] NestJS (`@nestjs/core` + `common` + `platform-express`), `pg`, `tsx` runner (Node 24 không transform decorators)
+- [x] PostgreSQL Docker `mindforge-pg` (port 15432, extension pg_trgm)
+- [x] Tách `server/` (BE) và `web/` (FE Next.js 16)
 
-## Core
-- [x] `server/src/core/db.ts` — mở SQLite, schema (documents, releases, tasks, task_scopes, task_blockers, plans, evidences, findings, fts_sections + fts_index trigram)
+## Core (NestJS injectable, mọi inject có `@Inject` tường minh vì esbuild không emit paramtypes)
+- [x] `server/src/core/db.ts` — pool pg + migration additive (CREATE IF NOT EXISTS), int8 → number parser
 - [x] `server/src/core/markdown.ts` — parse section theo heading ATX, anchor slug, hash sha256-16
-- [x] `server/src/core/documents.ts` — import file .md, draft đọc từ file nguồn, release snapshot + hash section, nạp FTS, `map_document` / `spec_document` / `document_images`
-- [x] `server/src/core/docsearch.ts` — `search_documents` (FTS trigram + unreleased draft scan) và `find_document_conflicts` (value + table)
-- [x] `server/src/core/findings.ts` — `propose_finding`, trả lời/từ chối qua CLI, đóng finding khi release đổi section
-- [x] `server/src/core/tasks.ts` — máy trạng thái OPEN→IN_PROGRESS→IN_REVIEW→DONE, đủ tool khối C, luật chặn (blockedBy, unreleased, changedScopes, outsideFiles), assessedRisk, auto-approve policy assignee
-- [x] `server/src/core/guides.ts` — text `get_guide` tự viết (overview, workflow, plan, evidence, finding, review, 6 lens)
+- [x] `server/src/core/documents.service.ts` — import file .md, draft đọc từ file nguồn, release snapshot + hash section, nạp FTS, map/spec/images
+- [x] `server/src/core/docsearch.service.ts` — search (pg_trgm ILIKE + unreleased draft scan) và find_conflicts (value + table)
+- [x] `server/src/core/findings.service.ts` — propose, answer/reject, đóng finding khi release đổi section
+- [x] `server/src/core/tasks.service.ts` — máy trạng thái + luật chặn (blockedBy, unreleased, changedScopes, outsideFiles), assessedRisk, auto-approve
+- [x] `server/src/core/screens.service.ts` — khối B: CRUD, CSV import, link document, system map, impact BFS + checkpoint
+- [x] `server/src/core/guides.ts` — text get_guide tự viết
+- [x] `server/src/core/bootstrap.ts` — createCore() dùng chung cho MCP/CLI/test
 
 ## Lối vào
-- [x] `server/src/mcp/main.ts` — MCP server stdio, 17 tool (A: 5, C: 9, D: 2, release_document: 1), instructions tự viết
-- [x] `server/src/cli/main.ts` — `doc import|release|list|show`, `task new|list|show|approve|reject|gate|rebase|done|reopen|block`, `finding list|answer|reject`
-- [x] `server/src/api/main.ts` — REST API (Hono) trên cùng core: documents/tasks/plans/evidence/findings/guides, zod validate body, 400/404 đúng
-## Kiểm chứng
-- [x] `server/test/smoke.ts` — MCP client thật qua stdio + CLI spawn thật: 35 checks, 0 failures (2026-11-27)
-- [x] `tsc --noEmit` sạch
-- [x] FTS5 trigram tìm được substring tiếng Nhật (positive + negative control)
-- [x] Cập nhật `docs/mindforge-research.md` §8 trạng thái; commit
+- [x] `server/src/mcp/main.ts` — MCP server stdio, 23 tool (A: 5, B: 6, C: 9, D: 2, release_document: 1)
+- [x] `server/src/cli/main.ts` — doc/screen/task/finding commands, kể cả `screen import` CSV và `screen transition`
+- [x] `server/src/api/main.ts` + `api.controller.ts` — REST NestJS, zod validate, lỗi trả `{error}`, 400/404 đúng
+- [x] `web/` — Overview/Documents/Tasks/Findings/Conflicts/Search + Screens (list/detail) + System Map (SVG pan/zoom tự viết)
 
-## Để sau (không làm trong bản này)
-- Khối B: màn + đồ thị (`list_screens`, `map_screen`, `spec_screen`, `map_system`, `map_impact`, `screen_images`)
-- REST API + web UI Next.js/React Flow
-- Tìm theo nghĩa (embedding), `coverage.thin` nâng cao, `chokepoints`
+## Kiểm chứng
+- [x] `server/test/smoke.ts` — MCP client thật + CLI spawn thật + REST spawn thật: 55 checks, 0 failures (2026-11-27)
+- [x] tsc sạch cả server và web; `next build` xanh 11 route
+- [x] FTS pg_trgm tìm được substring tiếng Nhật (trong smoke test)
+- [x] Verify trình duyệt: map render/click/zoom, form thêm transition, deprecate end-to-end
+- [ ] Commit sau khi handoff được duyệt
+
+## Để sau
+- Tìm theo nghĩa (embedding), `coverage.thin` nâng cao
 - `harnessVersion` negotiation đầy đủ
-- `document_images` trả binary đúng chuẩn MCP content (hiện trả base64 trong JSON)
+- `document_images`/`screen_images` trả binary đúng chuẩn MCP content (hiện trả base64 trong JSON)
 - Archive document qua CLI; diff giữa hai release
+- Layout đồ thị thông minh hơn (hiện module-grid đơn giản); tránh chồng label khi zoom thấp

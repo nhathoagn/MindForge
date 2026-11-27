@@ -1,37 +1,62 @@
-// db.ts — mở database SQLite duy nhất của project, tạo schema, migrate.
-// Mọi truy vấn SQL nằm trong các module domain; file này chỉ lo kết nối và schema.
-import { DatabaseSync } from "node:sqlite";
-import { mkdirSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { homedir } from "node:os";
+// db.ts — kết nối PostgreSQL duy nhất của project và migration additive.
+// Migration chỉ CREATE IF NOT EXISTS / CREATE EXTENSION — không bao giờ drop hay xoá dữ liệu.
+// Connection: MF_DATABASE_URL hoặc postgres://postgres:postgres@localhost:15432/mindforge
+import { Injectable, type OnModuleDestroy, type OnModuleInit } from "@nestjs/common";
+import { Pool, types, type QueryResult, type QueryResultRow } from "pg";
 
-export function defaultDbPath(): string {
-  return join(homedir(), ".mindforge", "mindforge.db");
+// BIGINT (plan/evidence/finding id) về number thay vì string — id nhỏ, không tràn
+types.setTypeParser(20, (v) => parseInt(v, 10));
+
+export function defaultDatabaseUrl(): string {
+  return "postgres://postgres:postgres@localhost:15432/mindforge";
 }
 
-let cached: DatabaseSync | null = null;
-let cachedPath: string | null = null;
+@Injectable()
+export class DbService implements OnModuleInit, OnModuleDestroy {
+  private pool: Pool | null = null;
 
-export function openDb(path?: string): DatabaseSync {
-  const dbPath = path ?? process.env.MF_DB ?? defaultDbPath();
-  if (cached && cachedPath === dbPath) return cached;
-  mkdirSync(dirname(dbPath), { recursive: true });
-  const db = new DatabaseSync(dbPath);
-  db.exec("PRAGMA journal_mode = WAL");
-  db.exec("PRAGMA foreign_keys = ON");
-  migrate(db);
-  cached = db;
-  cachedPath = dbPath;
-  return db;
+  async onModuleInit(): Promise<void> {
+    await this.init();
+  }
+
+  async init(): Promise<void> {
+    if (this.pool) return;
+    this.pool = new Pool({
+      connectionString: process.env.MF_DATABASE_URL ?? defaultDatabaseUrl(),
+    });
+    await migrate(this.pool);
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    await this.pool?.end();
+    this.pool = null;
+  }
+
+  async query<T extends QueryResultRow = QueryResultRow>(
+    text: string,
+    params: unknown[] = [],
+  ): Promise<QueryResult<T>> {
+    if (!this.pool) await this.init();
+    return this.pool!.query<T>(text, params);
+  }
+
+  async one<T extends QueryResultRow = QueryResultRow>(
+    text: string,
+    params: unknown[] = [],
+  ): Promise<T | null> {
+    const res = await this.query<T>(text, params);
+    return res.rows[0] ?? null;
+  }
+
+  async all<T extends QueryResultRow = QueryResultRow>(text: string, params: unknown[] = []): Promise<T[]> {
+    const res = await this.query<T>(text, params);
+    return res.rows;
+  }
 }
 
-function migrate(db: DatabaseSync): void {
-  db.exec(`
-CREATE TABLE IF NOT EXISTS meta (
-  key TEXT PRIMARY KEY,
-  value TEXT NOT NULL
-);
-
+async function migrate(pool: Pool): Promise<void> {
+  await pool.query(`CREATE EXTENSION IF NOT EXISTS pg_trgm`);
+  await pool.query(`
 CREATE TABLE IF NOT EXISTS documents (
   id TEXT PRIMARY KEY,
   code TEXT NOT NULL UNIQUE,
@@ -40,18 +65,17 @@ CREATE TABLE IF NOT EXISTS documents (
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
   creator TEXT,
   source_path TEXT,
-  draft_snapshot TEXT,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE TABLE IF NOT EXISTS releases (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   document_id TEXT NOT NULL REFERENCES documents(id),
   version INTEGER NOT NULL,
   content TEXT NOT NULL,
-  sections_json TEXT NOT NULL,
-  created_at TEXT NOT NULL,
+  sections_json JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (document_id, version)
 );
 
@@ -67,11 +91,11 @@ CREATE TABLE IF NOT EXISTS tasks (
   gate_policy TEXT NOT NULL DEFAULT 'reviewer'
     CHECK (gate_policy IN ('assignee', 'reviewer')),
   review_url_prefix TEXT,
-  baseline_json TEXT NOT NULL DEFAULT '{}',
+  baseline_json JSONB NOT NULL DEFAULT '{}',
   next_step TEXT,
-  result_json TEXT,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  result_json JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE TABLE IF NOT EXISTS task_scopes (
@@ -88,9 +112,9 @@ CREATE TABLE IF NOT EXISTS task_blockers (
 );
 
 CREATE TABLE IF NOT EXISTS plans (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   task_id TEXT NOT NULL REFERENCES tasks(id),
-  payload_json TEXT NOT NULL,
+  payload_json JSONB NOT NULL,
   hash TEXT NOT NULL,
   risk TEXT NOT NULL,
   assessed_risk TEXT NOT NULL,
@@ -98,34 +122,67 @@ CREATE TABLE IF NOT EXISTS plans (
     CHECK (status IN ('pending', 'approved', 'rejected', 'superseded')),
   decided_by TEXT,
   decision_note TEXT,
-  created_at TEXT NOT NULL,
-  decided_at TEXT
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  decided_at TIMESTAMPTZ
 );
 
 CREATE TABLE IF NOT EXISTS evidences (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   task_id TEXT NOT NULL REFERENCES tasks(id),
-  plan_id INTEGER NOT NULL REFERENCES plans(id),
+  plan_id BIGINT NOT NULL REFERENCES plans(id),
   commit_sha TEXT,
-  payload_json TEXT NOT NULL,
-  created_at TEXT NOT NULL
+  payload_json JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE TABLE IF NOT EXISTS findings (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   task_id TEXT NOT NULL REFERENCES tasks(id),
   document_id TEXT REFERENCES documents(id),
   section TEXT NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('missing', 'wrong', 'conflict')),
   description TEXT NOT NULL,
-  options_json TEXT NOT NULL DEFAULT '[]',
+  options_json JSONB NOT NULL DEFAULT '[]',
   quote TEXT,
   against TEXT,
   evidence TEXT,
   status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'answered', 'rejected', 'closed')),
   answer TEXT,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS screens (
+  id TEXT PRIMARY KEY,
+  code TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  type TEXT NOT NULL DEFAULT 'detail' CHECK (type IN ('detail', 'list', 'report', 'input')),
+  module TEXT,
+  description TEXT,
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'deprecated')),
+  parent_id TEXT REFERENCES screens(id),
+  ui_link TEXT,
+  ui_image_path TEXT,
+  is_entry BOOLEAN NOT NULL DEFAULT false,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS transitions (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  from_screen TEXT NOT NULL REFERENCES screens(code),
+  to_screen TEXT NOT NULL REFERENCES screens(code),
+  trigger TEXT,
+  condition TEXT,
+  kind TEXT,
+  role TEXT NOT NULL DEFAULT 'main' CHECK (role IN ('main', 'side')),
+  UNIQUE (from_screen, to_screen, trigger)
+);
+
+CREATE TABLE IF NOT EXISTS screen_documents (
+  screen_code TEXT NOT NULL,
+  document_code TEXT NOT NULL,
+  PRIMARY KEY (screen_code, document_code)
 );
 
 CREATE TABLE IF NOT EXISTS fts_sections (
@@ -137,15 +194,11 @@ CREATE TABLE IF NOT EXISTS fts_sections (
   content TEXT NOT NULL,
   PRIMARY KEY (document_id, anchor)
 );
+`);
 
-CREATE VIRTUAL TABLE IF NOT EXISTS fts_index USING fts5(
-  document_id UNINDEXED,
-  anchor UNINDEXED,
-  document_code,
-  section_title,
-  content,
-  tokenize = 'trigram'
-);
+  await pool.query(`
+CREATE INDEX IF NOT EXISTS fts_sections_content_trgm ON fts_sections USING gin (content gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS fts_sections_title_trgm ON fts_sections USING gin (section_title gin_trgm_ops);
 `);
 }
 

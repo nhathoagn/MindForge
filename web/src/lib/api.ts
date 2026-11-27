@@ -208,4 +208,101 @@ export const api = {
     request(`/api/findings/${id}/answer`, { method: "POST", body: JSON.stringify({ answer }) }),
   rejectFinding: (id: number, note?: string) =>
     request(`/api/findings/${id}/reject`, { method: "POST", body: JSON.stringify({ note }) }),
+
+  // screens (khối B)
+  screens: (filter: { group?: string; type?: string; status?: string } = {}) => {
+    const params = new URLSearchParams();
+    if (filter.group) params.set("group", filter.group);
+    if (filter.type) params.set("type", filter.type);
+    if (filter.status) params.set("status", filter.status);
+    const qs = params.toString();
+    return request<ScreenRow[]>(`/api/screens${qs ? `?${qs}` : ""}`);
+  },
+  screenSpec: (code: string) => request<ScreenSpec>(`/api/screens/${encodeURIComponent(code)}`),
+  systemMap: () => request<SystemMap>("/api/screens/map"),
+  screenImpact: (code: string) => request<ScreenImpact>(`/api/screens/${encodeURIComponent(code)}/impact`),
+  upsertScreen: (body: {
+    code: string;
+    name: string;
+    type?: string;
+    module?: string;
+    description?: string;
+    parentCode?: string | null;
+    uiLink?: string;
+    isEntry?: boolean;
+  }) => request(`/api/screens`, { method: "POST", body: JSON.stringify(body) }),
+  deprecateScreen: (code: string) =>
+    request(`/api/screens/${encodeURIComponent(code)}/deprecate`, { method: "POST" }),
+  linkScreenDocument: (code: string, documentCode: string) =>
+    request(`/api/screens/${encodeURIComponent(code)}/documents`, {
+      method: "POST",
+      body: JSON.stringify({ documentCode }),
+    }),
+  unlinkScreenDocument: (code: string, documentCode: string) =>
+    request(`/api/screens/${encodeURIComponent(code)}/documents/detach`, {
+      method: "POST",
+      body: JSON.stringify({ documentCode }),
+    }),
+  addTransition: (body: {
+    fromScreen: string;
+    toScreen: string;
+    trigger?: string;
+    condition?: string;
+    role?: "main" | "side";
+  }) => request(`/api/screens/transitions`, { method: "POST", body: JSON.stringify(body) }),
 };
+export interface ScreenRow {
+  id: string;
+  code: string;
+  name: string;
+  type: "detail" | "list" | "report" | "input";
+  module: string | null;
+  description: string | null;
+  status: "active" | "deprecated";
+  ui_link: string | null;
+  is_entry: boolean;
+  updated_at: string;
+}
+
+export interface ScreenTransition {
+  id: number;
+  from_screen: string;
+  to_screen: string;
+  trigger: string | null;
+  condition: string | null;
+  kind: string | null;
+  role: string;
+}
+
+export interface ScreenSpec {
+  code: string;
+  name: string;
+  type: string;
+  module: string | null;
+  status: string;
+  description: string | null;
+  uiLink: string | null;
+  documents: { document_code: string; title: string; release: number | null }[];
+  transitions: ScreenTransition[];
+}
+
+export interface SystemMapNode {
+  code: string;
+  name: string;
+  type: string;
+  status: string;
+  isEntry: boolean;
+}
+
+export interface SystemMap {
+  modules: { name: string; screens: SystemMapNode[] }[];
+  edges: { from: string; to: string; trigger: string | null; role: string }[];
+  stats: { screens: number; transitions: number; deprecated: number };
+}
+
+export interface ScreenImpact {
+  root: string;
+  impacted: { code: string; depth: number }[];
+  checkpoints: string[];
+  stats: { impactedCount: number };
+}

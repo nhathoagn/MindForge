@@ -71,3 +71,62 @@ export async function rejectFindingAction(id: number): Promise<void> {
   await api.rejectFinding(id);
   revalidatePath("/findings");
 }
+
+export async function upsertScreenAction(formData: FormData): Promise<void> {
+  const code = formData.get("code");
+  const name = formData.get("name");
+  if (typeof code !== "string" || !code.trim()) throw new Error("code is required");
+  if (typeof name !== "string" || !name.trim()) throw new Error("name is required");
+  const type = formData.get("type");
+  const module = formData.get("module");
+  const description = formData.get("description");
+  const uiLink = formData.get("uiLink");
+  await api.upsertScreen({
+    code: code.trim(),
+    name: name.trim(),
+    type: typeof type === "string" && type ? type : undefined,
+    module: typeof module === "string" && module ? module : undefined,
+    description: typeof description === "string" && description ? description : undefined,
+    uiLink: typeof uiLink === "string" && uiLink ? uiLink : undefined,
+    isEntry: formData.get("isEntry") === "on",
+  });
+  revalidatePath("/screens");
+  revalidatePath("/map");
+}
+
+export async function deprecateScreenAction(code: string): Promise<void> {
+  await api.deprecateScreen(code);
+  revalidatePath("/screens");
+  revalidatePath(`/screens/${code}`);
+  revalidatePath("/map");
+}
+
+export async function linkDocumentAction(code: string, formData: FormData): Promise<void> {
+  const documentCode = formData.get("documentCode");
+  if (typeof documentCode !== "string" || !documentCode.trim()) throw new Error("document code is required");
+  await api.linkScreenDocument(code, documentCode.trim());
+  revalidatePath(`/screens/${code}`);
+}
+
+export async function unlinkDocumentAction(code: string, documentCode: string): Promise<void> {
+  await api.unlinkScreenDocument(code, documentCode);
+  revalidatePath(`/screens/${code}`);
+}
+
+export async function addTransitionAction(formData: FormData): Promise<void> {
+  const fromScreen = formData.get("fromScreen");
+  const toScreen = formData.get("toScreen");
+  if (typeof fromScreen !== "string" || !fromScreen.trim()) throw new Error("from screen is required");
+  if (typeof toScreen !== "string" || !toScreen.trim()) throw new Error("to screen is required");
+  const trigger = formData.get("trigger");
+  const role = formData.get("role");
+  await api.addTransition({
+    fromScreen: fromScreen.trim(),
+    toScreen: toScreen.trim(),
+    trigger: typeof trigger === "string" && trigger ? trigger : undefined,
+    role: role === "side" ? "side" : "main",
+  });
+  revalidatePath("/map");
+  revalidatePath(`/screens/${fromScreen.trim()}`);
+  revalidatePath(`/screens/${toScreen.trim()}`);
+}

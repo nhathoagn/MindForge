@@ -1,21 +1,7 @@
 // cli/main.ts — lối vào cho BA và người duyệt. Agent dùng MCP; người dùng dùng CLI này.
-// Chạy: node src/cli/main.ts <lệnh> [tham số]. Database: MF_DB hoặc ~/.mindforge/mindforge.db
-import type { DatabaseSync } from "node:sqlite";
-import { openDb } from "../core/db.ts";
-import { importDocument, listDocuments, mapDocument, releaseDocument, specDocument } from "../core/documents.ts";
-import { answerFinding, listFindings, rejectFinding } from "../core/findings.ts";
-import {
-  addBlocker,
-  approvePlan,
-  completeTask,
-  createTask,
-  getGate,
-  listTasks,
-  rebaseTask,
-  rejectPlan,
-  reopenTask,
-  taskByCode,
-} from "../core/tasks.ts";
+// Chạy: npx tsx src/cli/main.ts <lệnh> [tham số]. Database: MF_DATABASE_URL.
+import "reflect-metadata";
+import { createCore, type Core } from "../core/bootstrap.ts";
 
 function out(data: unknown): void {
   process.stdout.write(JSON.stringify(data, null, 2) + "\n");
@@ -70,6 +56,17 @@ documents:
   doc list [--status active|archived] [--type design|common]
   doc show <code> [--section ANCHOR] [--outline]
 
+screens:
+  screen new --code CODE --name NAME [--type detail|list|report|input]
+             [--module NAME] [--description TEXT] [--parent CODE] [--ui-link URL] [--entry]
+  screen import <file.csv>
+  screen list [--group MODULE] [--type TYPE] [--status active|deprecated]
+  screen show <code>
+  screen deprecate <code>
+  screen link <code> --doc CODE
+  screen unlink <code> --doc CODE
+  screen transition <from> <to> [--trigger TEXT] [--condition TEXT] [--kind KIND] [--role main|side]
+
 tasks:
   task new --intent TEXT [--code T-001] [--doc CODE]... [--screen CODE]...
            [--assignee NAME] [--due DATE] [--issue TEXT] [--gate assignee|reviewer]
@@ -90,7 +87,7 @@ findings:
   finding reject <id> [--note TEXT]
 `;
 
-export function runCli(db: DatabaseSync, argv: string[]): void {
+export async function runCli(core: Core, argv: string[]): Promise<void> {
   const { positional, flags } = parseArgs(argv);
   const [group, action, ...rest] = positional;
 
@@ -98,7 +95,7 @@ export function runCli(db: DatabaseSync, argv: string[]): void {
     if (action === "import") {
       const file = rest[0];
       if (!file) fail("doc import needs a file path");
-      const doc = importDocument(db, file, {
+      const doc = await core.documents.import(file, {
         code: flagValue(flags, "code"),
         type: flagValue(flags, "type") as "design" | "common" | undefined,
         creator: flagValue(flags, "creator"),
@@ -108,11 +105,11 @@ export function runCli(db: DatabaseSync, argv: string[]): void {
     }
     if (action === "release") {
       if (!rest.length) fail("doc release needs at least one document code");
-      for (const code of rest) out(releaseDocument(db, code));
+      for (const code of rest) out(await core.documents.release(code));
       return;
     }
     if (action === "list") {
-      const docs = listDocuments(db, {
+      const docs = await core.documents.list({
         status: flagValue(flags, "status"),
         type: flagValue(flags, "type"),
       });
@@ -131,10 +128,88 @@ export function runCli(db: DatabaseSync, argv: string[]): void {
       const code = rest[0];
       if (!code) fail("doc show needs a document code");
       if (flags["outline"]) {
-        out(mapDocument(db, code));
+        out(await core.documents.map(code));
       } else {
-        out(specDocument(db, code, { section: flagValue(flags, "section") }));
+        out(await core.documents.spec(code, { section: flagValue(flags, "section") }));
       }
+      return;
+    }
+  }
+
+  if (group === "screen") {
+    if (action === "new") {
+      const code = flagValue(flags, "code");
+      const name = flagValue(flags, "name");
+      if (!code || !name) fail("screen new needs --code and --name");
+      const scr = await core.screens.upsert({
+        code,
+        name,
+        type: flagValue(flags, "type"),
+        module: flagValue(flags, "module"),
+        description: flagValue(flags, "description"),
+        parentCode: flagValue(flags, "parent") ?? null,
+        uiLink: flagValue(flags, "ui-link"),
+        isEntry: flags["entry"] === true,
+      });
+      out({ created: true, code: scr.code, name: scr.name });
+      return;
+    }
+    if (action === "import") {
+      const file = rest[0];
+      if (!file) fail("screen import needs a csv file path");
+      out(await core.screens.importCsv(file));
+      return;
+    }
+    if (action === "list") {
+      const rows = await core.screens.list({
+        group: flagValue(flags, "group"),
+        type: flagValue(flags, "type"),
+        status: flagValue(flags, "status"),
+      });
+      out(
+        rows.map((s) => ({
+          code: s.code,
+          name: s.name,
+          type: s.type,
+          module: s.module,
+          status: s.status,
+        })),
+      );
+      return;
+    }
+    if (action === "show") {
+      const code = rest[0];
+      if (!code) fail("screen show needs a screen code");
+      out(await core.screens.spec(code));
+      return;
+    }
+    if (action === "deprecate") {
+      const code = rest[0];
+      if (!code) fail("screen deprecate needs a screen code");
+      out(await core.screens.deprecate(code));
+      return;
+    }
+    if (action === "link" || action === "unlink") {
+      const code = rest[0];
+      const doc = flagValue(flags, "doc");
+      if (!code || !doc) fail(`screen ${action} needs <code> --doc CODE`);
+      if (action === "link") await core.screens.linkDocument(code, doc);
+      else await core.screens.unlinkDocument(code, doc);
+      out({ [action === "link" ? "linked" : "unlinked"]: true, screen: code, document: doc });
+      return;
+    }
+    if (action === "transition") {
+      const [from, to] = rest;
+      if (!from || !to) fail("screen transition needs <from> <to>");
+      await core.screens.addTransition({
+        fromScreen: from,
+        toScreen: to,
+        trigger: flagValue(flags, "trigger"),
+        condition: flagValue(flags, "condition"),
+        kind: flagValue(flags, "kind"),
+        role: flagValue(flags, "role") as "main" | "side" | undefined,
+      });
+      out({ added: true, from, to });
       return;
     }
   }
@@ -143,7 +218,7 @@ export function runCli(db: DatabaseSync, argv: string[]): void {
     if (action === "new") {
       const intent = flagValue(flags, "intent");
       if (!intent) fail("task new needs --intent");
-      const task = createTask(db, {
+      const task = await core.tasks.create({
         code: flagValue(flags, "code"),
         intent,
         scopeDocuments: flagList(flags, "doc"),
@@ -159,15 +234,13 @@ export function runCli(db: DatabaseSync, argv: string[]): void {
       return;
     }
     if (action === "list") {
-      out(listTasks(db, { status: flagValue(flags, "status") }));
+      out(await core.tasks.list({ status: flagValue(flags, "status") }));
       return;
     }
     if (action === "show") {
       const code = rest[0];
       if (!code) fail("task show needs a task code");
-      const task = taskByCode(db, code);
-      if (!task) fail(`task not found: ${code}`);
-      out(task);
+      out(await core.tasks.get(code));
       return;
     }
     if (action === "approve" || action === "reject") {
@@ -176,34 +249,39 @@ export function runCli(db: DatabaseSync, argv: string[]): void {
       if (!code || !Number.isInteger(planId)) fail(`task ${action} needs <code> <planId>`);
       const result =
         action === "approve"
-          ? approvePlan(db, { taskCode: code, planId, note: flagValue(flags, "note"), decidedBy: "reviewer-cli" })
-          : rejectPlan(db, { taskCode: code, planId, note: flagValue(flags, "note") });
+          ? await core.tasks.approvePlan({
+              taskCode: code,
+              planId,
+              note: flagValue(flags, "note"),
+              decidedBy: "reviewer-cli",
+            })
+          : await core.tasks.rejectPlan({ taskCode: code, planId, note: flagValue(flags, "note") });
       out(result);
       return;
     }
     if (action === "gate") {
       const code = rest[0];
       if (!code) fail("task gate needs a task code");
-      out(getGate(db, code));
+      out(await core.tasks.gate(code));
       return;
     }
     if (action === "rebase") {
       const code = rest[0];
       if (!code) fail("task rebase needs a task code");
-      out(rebaseTask(db, code));
+      out(await core.tasks.rebase(code));
       return;
     }
     if (action === "done") {
       const code = rest[0];
       if (!code) fail("task done needs a task code");
-      const task = completeTask(db, code);
+      const task = await core.tasks.complete(code);
       out({ code: task.code, status: task.status });
       return;
     }
     if (action === "reopen") {
       const code = rest[0];
       if (!code) fail("task reopen needs a task code");
-      const task = reopenTask(db, code);
+      const task = await core.tasks.reopen(code);
       out({ code: task.code, status: task.status });
       return;
     }
@@ -211,7 +289,7 @@ export function runCli(db: DatabaseSync, argv: string[]): void {
       const code = rest[0];
       const by = flagValue(flags, "by");
       if (!code || !by) fail("task block needs <code> --by <blockerCode>");
-      addBlocker(db, code, by);
+      await core.tasks.addBlocker(code, by);
       out({ blocked: true, task: code, by });
       return;
     }
@@ -222,24 +300,24 @@ export function runCli(db: DatabaseSync, argv: string[]): void {
       const taskCode = flagValue(flags, "task");
       let taskId: string | undefined;
       if (taskCode) {
-        const task = taskByCode(db, taskCode);
+        const task = await core.tasks.byCode(taskCode);
         if (!task) fail(`task not found: ${taskCode}`);
         taskId = task.id;
       }
-      out(listFindings(db, { taskId, status: flagValue(flags, "status") }));
+      out(await core.findings.list({ taskId, status: flagValue(flags, "status") }));
       return;
     }
     if (action === "answer") {
       const id = Number(rest[0]);
       const answer = flagValue(flags, "answer");
       if (!Number.isInteger(id) || !answer) fail("finding answer needs <id> --answer TEXT");
-      out(answerFinding(db, id, answer));
+      out(await core.findings.answer(id, answer));
       return;
     }
     if (action === "reject") {
       const id = Number(rest[0]);
       if (!Number.isInteger(id)) fail("finding reject needs <id>");
-      out(rejectFinding(db, id, flagValue(flags, "note")));
+      out(await core.findings.reject(id, flagValue(flags, "note")));
       return;
     }
   }
@@ -249,10 +327,14 @@ export function runCli(db: DatabaseSync, argv: string[]): void {
 }
 
 if (typeof process.argv[1] === "string" && /(?:^|[\\/])main\.ts$/.test(process.argv[1])) {
-  try {
-    runCli(openDb(), process.argv.slice(2));
-  } catch (err) {
-    fail(err instanceof Error ? err.message : String(err));
-  }
+  (async () => {
+    const { app, core } = await createCore();
+    try {
+      await runCli(core, process.argv.slice(2));
+    } catch (err) {
+      fail(err instanceof Error ? err.message : String(err));
+    } finally {
+      await app.close();
+    }
+  })();
 }
-

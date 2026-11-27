@@ -1,0 +1,7 @@
+code,name,type,module,is_entry
+CA3010,Order list,list,sales,true
+CA3020,Order entry detail,detail,sales,false
+CA3030,Order confirm,input,sales,false
+DA1040,Shipment report,report,shipping,false
+EB1010,Customer master,detail,master,true
+FA3020,Price master,list,master,false

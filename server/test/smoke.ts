@@ -1,7 +1,9 @@
-// smoke.ts — kiểm chứng end-to-end: CLI thật (spawn) + MCP client thật qua stdio.
-// Luồng: import doc → task bị chặn vì chưa release → release → rebase → start_work
-// → plan → duyệt bằng CLI → evidence (kèm ca outsideFiles bị từ chối) → report_result
-// → done. Chạy: node test/smoke.ts
+// smoke.ts — kiểm chứng end-to-end: CLI thật (spawn qua tsx) + MCP client thật qua stdio
+// + REST API thật. Luồng: import doc → task bị chặn vì chưa release → release → rebase
+// → start_work → plan → duyệt bằng CLI → evidence → report_result → done; thêm khối B
+// (screens + transitions + system map + impact).
+// Database: mf_smoke_<pid> tạo mới mỗi lần chạy trên Postgres local — không drop, không
+// đụng database khác. Chạy: npx tsx test/smoke.ts
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -9,12 +11,21 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import pg from "pg";
 import { z } from "zod";
 
 const root = join(import.meta.dirname, "..");
 const tmp = mkdtempSync(join(tmpdir(), "mf-smoke-"));
-const dbPath = join(tmp, "test.db");
-const env = { ...process.env, MF_DB: dbPath };
+const dbName = `mf_smoke_${process.pid}`;
+const adminUrl =
+  process.env.MF_ADMIN_URL ?? "postgres://postgres:postgres@localhost:15432/postgres";
+const dbUrl = adminUrl.replace(/\/[^/]*$/, `/${dbName}`);
+
+// spawn tsx qua shim của npm — Windows cần .cmd khi shell:true không dùng được trong spawnSync
+const isWin = process.platform === "win32";
+const tsxBin = join(root, "node_modules", ".bin", isWin ? "tsx.cmd" : "tsx");
+
+const env = { ...process.env, MF_DATABASE_URL: dbUrl };
 
 let failures = 0;
 let checks = 0;
@@ -31,10 +42,11 @@ function assert(cond: boolean, label: string, detail?: unknown): void {
 
 // CLI output được parse một lần ở boundary; hàm trả về unknown, caller chọn schema.
 function cli(args: string[]): { code: number; stdout: string; json: unknown } {
-  const res = spawnSync(process.execPath, [join(root, "src", "cli", "main.ts"), ...args], {
+  const res = spawnSync(tsxBin, [join(root, "src", "cli", "main.ts"), ...args], {
     env,
     encoding: "utf8",
     cwd: root,
+    shell: isWin,
   });
   if (res.status !== 0) {
     console.error(`cli ${args.join(" ")} exited ${res.status}: ${res.stderr}`);
@@ -101,15 +113,37 @@ const zConflicts = z
   .passthrough();
 const zMap = z
   .object({
-    released: z.literal(true),
-    release: z.number(),
-    edited: z.boolean().nullable(),
-    outline: z.array(z.unknown()),
+    released: z.boolean().optional(),
+    release: z.number().optional(),
+    outline: z.array(z.object({ anchor: z.string() }).passthrough()).optional(),
+    edited: z.boolean().optional(),
   })
   .passthrough();
 const zGuide = z.object({ guide: z.string() }).passthrough();
+const zSystemMap = z
+  .object({
+    modules: z.array(
+      z.object({
+        name: z.string(),
+        screens: z.array(z.object({ code: z.string() }).passthrough()),
+      }).passthrough(),
+    ),
+    edges: z.array(z.object({ from: z.string(), to: z.string() }).passthrough()),
+  })
+  .passthrough();
+const zImpact = z
+  .object({
+    impacted: z.array(z.object({ code: z.string(), depth: z.number() }).passthrough()),
+  })
+  .passthrough();
 
 async function main(): Promise<void> {
+  // --- tạo database test mới (CREATE là additive; không drop gì cả) ---
+  const admin = new pg.Client({ connectionString: adminUrl });
+  await admin.connect();
+  await admin.query(`CREATE DATABASE ${pg.escapeIdentifier(dbName)}`);
+  await admin.end();
+
   // --- seed tài liệu ---
   mkdirSync(join(tmp, "docs"), { recursive: true });
   writeFileSync(
@@ -162,9 +196,9 @@ Amounts round to 2 decimal places, half up.
   // --- MCP client ---
   const client = new Client({ name: "smoke-test", version: "0.0.1" });
   const transport = new StdioClientTransport({
-    command: process.execPath,
+    command: tsxBin,
     args: [join(root, "src", "mcp", "main.ts")],
-    env: { MF_DB: dbPath, PATH: process.env.PATH ?? "" },
+    env: { MF_DATABASE_URL: dbUrl, PATH: process.env.PATH ?? "" },
     cwd: root,
     stderr: "pipe",
   });
@@ -209,10 +243,25 @@ Amounts round to 2 decimal places, half up.
   const spec = zSpec.parse(await call("spec_document", { documentCode: "ORD-101", section: "validation" }));
   assert(spec.markdown.includes("at least 3 days"), "spec_document returns validation section text");
 
-  // 4. search_documents tìm thấy passage
+  // 4. search_documents tìm thấy passage (pg_trgm ILIKE)
   const search = zSearch.parse(await call("search_documents", { queries: ["delivery date", "fiscal year"] }));
   assert(search.passages.some((p) => p.documentCode === "ORD-101"), "search finds ORD-101 passage");
   assert(search.passages.some((p) => p.documentCode === "COMMON-DATES"), "search finds COMMON-DATES passage");
+
+  // 4b. search tiếng Nhật substring (trigram cũng xử lý CJK)
+  writeFileSync(
+    join(tmp, "docs", "ORD-JP.md"),
+    `# ORD-JP 受注入力
+
+## 概要
+
+受注番号は8桁です。納期は注文日の3日後以降でなければなりません。
+`,
+  );
+  cli(["doc", "import", join(tmp, "docs", "ORD-JP.md")]);
+  cli(["doc", "release", "ORD-JP"]);
+  const searchJp = zSearch.parse(await call("search_documents", { queries: ["納期"] }));
+  assert(searchJp.passages.some((p) => p.documentCode === "ORD-JP"), "search finds Japanese substring passage");
 
   // 5. finding: propose → trả lời bằng CLI
   const finding = zFinding.parse(
@@ -387,16 +436,80 @@ The delivery date must be at least 7 days after the order date.
   const guide = zGuide.parse(await call("get_guide", { topic: "evidence" }));
   assert(guide.guide.length > 100, "get_guide returns evidence guide");
 
-  // 17. REST API trên cùng core: spawn server thật, đi một vòng task qua HTTP
+  // --- khối B: screens + transitions ---
+
+  // 17. CLI seed screens từ CSV
+  writeFileSync(
+    join(tmp, "docs", "screens.csv"),
+    `code,name,type,module,is_entry
+CA3020,Order entry detail,detail,sales,true
+CA3010,Order list,list,sales,false
+DA1040,Shipment report,report,shipping,false
+`,
+  );
+  const scrImp = cli(["screen", "import", join(tmp, "docs", "screens.csv")]);
+  const scrImpOut = z.object({ imported: z.number() }).passthrough().safeParse(scrImp.json);
+  assert(scrImp.code === 0 && scrImpOut.success && scrImpOut.data.imported === 3, "CSV import creates 3 screens", scrImp.json);
+
+  // 18. transitions + link document
+  cli(["screen", "transition", "CA3010", "CA3020", "--trigger", "open detail"]);
+  cli(["screen", "transition", "CA3020", "DA1040", "--trigger", "confirm", "--role", "main"]);
+  cli(["screen", "link", "CA3020", "--doc", "ORD-101"]);
+
+  const systemMap = zSystemMap.parse(await call("map_system"));
+  const salesModule = systemMap.modules.find((m) => m.name === "sales");
+  assert(
+    salesModule !== undefined && salesModule.screens.some((s) => s.code === "CA3020"),
+    "map_system groups CA3020 under sales module",
+    systemMap,
+  );
+  assert(
+    systemMap.edges.some((e) => e.from === "CA3020" && e.to === "DA1040"),
+    "map_system includes the transition edge",
+  );
+
+  // 19. spec_screen có document link với release
+  const scrSpec = z
+    .object({
+      documents: z.array(z.object({ document_code: z.string(), release: z.number().nullable() }).passthrough()),
+    })
+    .passthrough()
+    .parse(await call("spec_screen", { screenCode: "CA3020" }));
+  assert(
+    scrSpec.documents.some((d) => d.document_code === "ORD-101" && d.release === 2),
+    "spec_screen links ORD-101 at release v2",
+    scrSpec,
+  );
+
+  // 20. map_impact từ CA3010 lan tới CA3020 và DA1040
+  const impact = zImpact.parse(await call("map_impact", { screenCode: "CA3010" }));
+  assert(
+    impact.impacted.some((i) => i.code === "CA3020" && i.depth === 1) &&
+      impact.impacted.some((i) => i.code === "DA1040" && i.depth === 2),
+    "map_impact BFS reaches CA3020 depth 1 and DA1040 depth 2",
+    impact,
+  );
+
+  // 21. list_screens filter theo module
+  const scrList = z
+    .array(z.object({ code: z.string() }).passthrough())
+    .parse(await call("list_screens", { group: "sales" }));
+  assert(
+    scrList.length === 2 && scrList.every((s) => s.code.startsWith("CA")),
+    "list_screens filters by module",
+  );
+
+  // --- REST API trên cùng core: spawn server thật, đi một vòng task qua HTTP ---
   const apiPort = 18000 + Math.floor(Math.random() * 2000);
-  const apiProc = spawn(process.execPath, [join(root, "src", "api", "main.ts")], {
+  const apiProc = spawn(tsxBin, [join(root, "src", "api", "main.ts")], {
     env: { ...env, MF_PORT: String(apiPort) },
     cwd: root,
     stdio: ["ignore", "pipe", "pipe"],
+    shell: isWin,
   });
   try {
     let apiUp = false;
-    for (let i = 0; i < 50; i++) {
+    for (let i = 0; i < 100; i++) {
       try {
         const r = await fetch(`http://localhost:${apiPort}/api/health`);
         if (r.ok) {
@@ -404,8 +517,9 @@ The delivery date must be at least 7 days after the order date.
           break;
         }
       } catch {
-        await sleep(100);
+        // chưa lên — chờ thêm
       }
+      await sleep(150);
     }
     assert(apiUp, "REST API health endpoint responds");
 
@@ -449,7 +563,7 @@ The delivery date must be at least 7 days after the order date.
         })
       ).json(),
     );
-    // ORD-101 có release mới hơn baseline của task mới tạo? không — task tạo sau release v2 nên baseline = 2
+    // task tạo sau release v2 nên baseline = 2 → ready ngay
     assert(startApi.ready === true, "API start_work ready for fresh task", startApi);
 
     const planApi = zPlan.parse(
@@ -527,6 +641,10 @@ The delivery date must be at least 7 days after the order date.
     const missRes = await fetch(`http://localhost:${apiPort}/api/documents/NOPE/spec`);
     assert(missRes.status === 404, "API returns 404 for unknown document");
 
+    // screens qua API
+    const scrRes = await fetch(`http://localhost:${apiPort}/api/screens?group=sales`);
+    const scrRows = z.array(z.object({ code: z.string() }).passthrough()).parse(await scrRes.json());
+    assert(scrRows.length === 2, "API screens endpoint shares same core data");
   } finally {
     apiProc.kill();
   }

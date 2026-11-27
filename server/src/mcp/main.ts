@@ -1,31 +1,12 @@
 // mcp/main.ts — MCP server qua stdio. Mỗi tool là một hàm mỏng gọi core; output là JSON text.
-// Chạy: node src/mcp/main.ts (hoặc npm run mcp). Database: MF_DB hoặc ~/.mindforge/mindforge.db
+// Core resolve qua Nest application context (cùng DI với REST API và CLI).
+// Chạy: npx tsx src/mcp/main.ts (hoặc npm run mcp). Database: MF_DATABASE_URL.
+import "reflect-metadata";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { openDb } from "../core/db.ts";
-import {
-  documentByCode,
-  documentImages,
-  mapDocument,
-  releaseDocument,
-  specDocument,
-} from "../core/documents.ts";
-import { findDocumentConflicts, searchDocuments } from "../core/docsearch.ts";
-import { proposeFinding } from "../core/findings.ts";
+import { createCore, type Core } from "../core/bootstrap.ts";
 import { getGuide, GUIDE_TOPICS } from "../core/guides.ts";
-import {
-  approvePlan,
-  getGate,
-  getMyTasks,
-  getTask,
-  reportResult,
-  reportReview,
-  startWork,
-  submitEvidence,
-  submitPlan,
-  taskByCode,
-} from "../core/tasks.ts";
 
 const INSTRUCTIONS = `Personal design-knowledge base with a gated task workflow.
 
@@ -37,8 +18,8 @@ function json(data: unknown): { content: { type: "text"; text: string }[] } {
   return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
 }
 
-export function createServer(): McpServer {
-  const db = openDb();
+
+export function createServer(core: Core): McpServer {
   const server = new McpServer(
     { name: "mindforge-personal", version: "0.1.0" },
     { instructions: INSTRUCTIONS },
@@ -53,7 +34,7 @@ export function createServer(): McpServer {
         "Outline of a released document: sections with anchors, sizes and hashes, plus citations. Read this before spec_document.",
       inputSchema: { documentCode: z.string() },
     },
-    ({ documentCode }) => json(mapDocument(db, documentCode)),
+    async ({ documentCode }) => json(await core.documents.map(documentCode)),
   );
 
   server.registerTool(
@@ -67,8 +48,8 @@ export function createServer(): McpServer {
         maxChars: z.number().optional(),
       },
     },
-    ({ documentCode, section, maxChars }) =>
-      json(specDocument(db, documentCode, { section, maxChars })),
+    async ({ documentCode, section, maxChars }) =>
+      json(await core.documents.spec(documentCode, { section, maxChars })),
   );
 
   server.registerTool(
@@ -83,8 +64,8 @@ export function createServer(): McpServer {
         maxChars: z.number().max(24000).optional(),
       },
     },
-    ({ queries, documentCodes, limit, maxChars }) =>
-      json(searchDocuments(db, { queries, documentCodes, limit, maxChars })),
+    async ({ queries, documentCodes, limit, maxChars }) =>
+      json(await core.docsearch.search({ queries, documentCodes, limit, maxChars })),
   );
 
   server.registerTool(
@@ -98,8 +79,8 @@ export function createServer(): McpServer {
         offset: z.number().optional(),
       },
     },
-    ({ documentCode, limit, offset }) =>
-      json(findDocumentConflicts(db, { documentCode, limit, offset })),
+    async ({ documentCode, limit, offset }) =>
+      json(await core.docsearch.findConflicts({ documentCode, limit, offset })),
   );
 
   server.registerTool(
@@ -113,8 +94,79 @@ export function createServer(): McpServer {
         image: z.number().optional(),
       },
     },
-    ({ documentCode, section, image }) =>
-      json(documentImages(db, documentCode, { section, image })),
+    async ({ documentCode, section, image }) =>
+      json(await core.documents.images(documentCode, { section, image })),
+  );
+
+  // --- khối B: màn hình và đồ thị ---
+
+  server.registerTool(
+    "list_screens",
+    {
+      description: "List screens with module, type and status. Filter by group (module), type or status.",
+      inputSchema: {
+        group: z.string().optional(),
+        type: z.string().optional(),
+        status: z.string().optional(),
+      },
+    },
+    async ({ group, type, status }) => json(await core.screens.list({ group, type, status })),
+  );
+
+  server.registerTool(
+    "map_screen",
+    {
+      description:
+        "Neighborhood of one screen: incoming/outgoing transitions, sub-screens, linked documents.",
+      inputSchema: { screenCode: z.string() },
+    },
+    async ({ screenCode }) => json(await core.screens.map(screenCode)),
+  );
+
+  server.registerTool(
+    "spec_screen",
+    {
+      description:
+        "Detail of one screen: description, linked documents with their latest release, all touching transitions.",
+      inputSchema: { screenCode: z.string() },
+    },
+    async ({ screenCode }) => json(await core.screens.spec(screenCode)),
+  );
+
+  server.registerTool(
+    "map_system",
+    {
+      description:
+        "Whole system map: screens grouped by module plus every transition edge. Feed this to a graph renderer.",
+      inputSchema: {},
+    },
+    async () => json(await core.screens.mapSystem()),
+  );
+
+  server.registerTool(
+    "map_impact",
+    {
+      description:
+        "Impact analysis from one screen: BFS over outgoing transitions up to maxDepth, plus high-degree checkpoints worth manual testing.",
+      inputSchema: {
+        screenCode: z.string(),
+        maxDepth: z.number().min(1).max(5).optional(),
+      },
+    },
+    async ({ screenCode, maxDepth }) => json(await core.screens.mapImpact(screenCode, { maxDepth })),
+  );
+
+  server.registerTool(
+    "screen_images",
+    {
+      description:
+        "UI references of a screen: Figma/ui links and image paths. Pass image (1-based) to also get base64 content of a local file.",
+      inputSchema: {
+        screenCode: z.string(),
+        image: z.number().optional(),
+      },
+    },
+    async ({ screenCode, image }) => json(await core.screens.images(screenCode, { image })),
   );
 
   // --- khối C: luồng task có gate ---
@@ -126,7 +178,7 @@ export function createServer(): McpServer {
         "Your unfinished tasks in dependency order, each with its next step and what blocks it.",
       inputSchema: {},
     },
-    () => json(getMyTasks(db)),
+    async () => json(await core.tasks.myTasks()),
   );
 
   server.registerTool(
@@ -135,7 +187,7 @@ export function createServer(): McpServer {
       description: "Read-only detail of one task: intent, scopes, baseline, findings.",
       inputSchema: { taskCode: z.string() },
     },
-    ({ taskCode }) => json(getTask(db, taskCode)),
+    async ({ taskCode }) => json(await core.tasks.get(taskCode)),
   );
 
   server.registerTool(
@@ -146,10 +198,9 @@ export function createServer(): McpServer {
       inputSchema: {
         taskCode: z.string(),
         section: z.string().optional(),
-        scopeTargetId: z.string().optional(),
       },
     },
-    ({ taskCode, section }) => json(startWork(db, { taskCode, section })),
+    async ({ taskCode, section }) => json(await core.tasks.startWork({ taskCode, section })),
   );
 
   server.registerTool(
@@ -172,7 +223,7 @@ export function createServer(): McpServer {
         lenses: z.array(z.string()).optional(),
       },
     },
-    ({ taskCode, ...rest }) => json(submitPlan(db, { taskCode, ...rest })),
+    async ({ taskCode, ...rest }) => json(await core.tasks.submitPlan({ taskCode, ...rest })),
   );
 
   server.registerTool(
@@ -186,15 +237,15 @@ export function createServer(): McpServer {
         note: z.string().optional(),
       },
     },
-    ({ taskCode, planId, note }) => {
-      const task = taskByCode(db, taskCode);
+    async ({ taskCode, planId, note }) => {
+      const task = await core.tasks.byCode(taskCode);
       if (!task) throw new Error(`task not found: ${taskCode}`);
       if (task.gate_policy !== "assignee") {
         throw new Error(
-          `gate policy is reviewer: approve on the CLI instead (node src/cli.ts task approve ${taskCode} ${planId})`,
+          `gate policy is reviewer: approve on the CLI instead (node src/cli/main.ts task approve ${taskCode} ${planId})`,
         );
       }
-      return json(approvePlan(db, { taskCode, planId, note, decidedBy: "assignee-via-mcp" }));
+      return json(await core.tasks.approvePlan({ taskCode, planId, note, decidedBy: "assignee-via-mcp" }));
     },
   );
 
@@ -205,7 +256,7 @@ export function createServer(): McpServer {
         "Current gate state: latest plan with decision, evidence count, and the next step with its actor.",
       inputSchema: { taskCode: z.string() },
     },
-    ({ taskCode }) => json(getGate(db, taskCode)),
+    async ({ taskCode }) => json(await core.tasks.gate(taskCode)),
   );
 
   server.registerTool(
@@ -237,7 +288,7 @@ export function createServer(): McpServer {
         outsideFiles: z.array(z.string()).optional(),
       },
     },
-    (input) => json(submitEvidence(db, input)),
+    async (input) => json(await core.tasks.submitEvidence(input)),
   );
 
   server.registerTool(
@@ -251,7 +302,8 @@ export function createServer(): McpServer {
         note: z.string().optional(),
       },
     },
-    ({ taskCode, reviewUrls, note }) => json(reportReview(db, { taskCode, reviewUrls, note })),
+    async ({ taskCode, reviewUrls, note }) =>
+      json(await core.tasks.reportReview({ taskCode, reviewUrls, note })),
   );
 
   server.registerTool(
@@ -265,7 +317,8 @@ export function createServer(): McpServer {
         noMrReason: z.string().optional(),
       },
     },
-    ({ taskCode, summary, noMrReason }) => json(reportResult(db, { taskCode, summary, noMrReason })),
+    async ({ taskCode, summary, noMrReason }) =>
+      json(await core.tasks.reportResult({ taskCode, summary, noMrReason })),
   );
 
   // --- khối D: phản hồi + hướng dẫn ---
@@ -287,16 +340,16 @@ export function createServer(): McpServer {
         documentCode: z.string().optional(),
       },
     },
-    ({ taskCode, documentCode, ...rest }) => {
-      const task = taskByCode(db, taskCode);
+    async ({ taskCode, documentCode, ...rest }) => {
+      const task = await core.tasks.byCode(taskCode);
       if (!task) throw new Error(`task not found: ${taskCode}`);
       let documentId: string | undefined;
       if (documentCode) {
-        const doc = documentByCode(db, documentCode);
+        const doc = await core.documents.byCode(documentCode);
         if (!doc) throw new Error(`document not found: ${documentCode}`);
         documentId = doc.id;
       }
-      return json(proposeFinding(db, { taskId: task.id, documentId, ...rest }));
+      return json(await core.findings.propose({ taskId: task.id, documentId, ...rest }));
     },
   );
 
@@ -306,7 +359,7 @@ export function createServer(): McpServer {
       description: `Guidance text. Topics: ${GUIDE_TOPICS.join(", ")}`,
       inputSchema: { topic: z.string() },
     },
-    ({ topic }) => json(getGuide(topic)),
+    async ({ topic }) => json(getGuide(topic)),
   );
 
   // release_document qua MCP để agent cũng release được khi người dùng yêu cầu;
@@ -318,15 +371,18 @@ export function createServer(): McpServer {
         "Release the current draft of a document as a new immutable version. Only call when the user asks for a release.",
       inputSchema: { documentCode: z.string() },
     },
-    ({ documentCode }) => json(releaseDocument(db, documentCode)),
+    async ({ documentCode }) => json(await core.documents.release(documentCode)),
   );
 
   return server;
 }
 
 async function main(): Promise<void> {
-  const server = createServer();
+  const { app, core } = await createCore();
+  const server = createServer(core);
   await server.connect(new StdioServerTransport());
+  // giữ app sống; tiến trình chết khi transport đóng (client ngắt)
+  void app;
 }
 
 if (typeof process.argv[1] === "string" && /(?:^|[\\/])main\.ts$/.test(process.argv[1])) {
