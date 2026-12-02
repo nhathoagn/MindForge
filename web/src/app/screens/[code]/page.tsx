@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { api, type ScreenSpec } from "@/lib/api";
 import { deprecateScreenAction, linkDocumentAction, unlinkDocumentAction } from "@/lib/actions";
+import { hasPermission, requireUser } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
@@ -13,6 +14,7 @@ function transitionRows(spec: ScreenSpec) {
 }
 
 export default async function ScreenDetailPage({ params }: { params: Promise<{ code: string }> }) {
+  const user = await requireUser();
   const { code } = await params;
   const [spec, impact, docs] = await Promise.all([
     api.screenSpec(code),
@@ -20,6 +22,7 @@ export default async function ScreenDetailPage({ params }: { params: Promise<{ c
     api.documents(),
   ]);
   const { outgoing, incoming } = transitionRows(spec);
+  const canWriteScreen = hasPermission(user, "screen:write");
 
   return (
     <>
@@ -40,15 +43,15 @@ export default async function ScreenDetailPage({ params }: { params: Promise<{ c
         </p>
       )}
 
-      <div className="actions">
-        {spec.status === "active" && (
+      {canWriteScreen && spec.status === "active" && (
+        <div className="actions">
           <form action={deprecateScreenAction.bind(null, spec.code)}>
             <button type="submit" className="danger">
               Deprecate
             </button>
           </form>
-        )}
-      </div>
+        </div>
+      )}
 
       <div className="row">
         <div className="grow" style={{ minWidth: 300 }}>
@@ -124,11 +127,13 @@ export default async function ScreenDetailPage({ params }: { params: Promise<{ c
               <td>{d.title}</td>
               <td className="muted">{d.release === null ? "unreleased" : `v${d.release}`}</td>
               <td>
-                <form action={unlinkDocumentAction.bind(null, spec.code, d.document_code)}>
-                  <button type="submit" className="secondary">
-                    Detach
-                  </button>
-                </form>
+                {canWriteScreen && (
+                  <form action={unlinkDocumentAction.bind(null, spec.code, d.document_code)}>
+                    <button type="submit" className="secondary">
+                      Detach
+                    </button>
+                  </form>
+                )}
               </td>
             </tr>
           ))}
@@ -136,19 +141,21 @@ export default async function ScreenDetailPage({ params }: { params: Promise<{ c
       </table>
       {spec.documents.length === 0 && <p className="muted">Chưa có document nào liên kết.</p>}
 
-      <form action={linkDocumentAction.bind(null, spec.code)} className="inline">
-        <select name="documentCode" required aria-label="Document to link">
-          <option value="">link a document…</option>
-          {docs
-            .filter((d) => !spec.documents.some((linked) => linked.document_code === d.code))
-            .map((d) => (
-              <option key={d.code} value={d.code}>
-                {d.code} — {d.title}
-              </option>
-            ))}
-        </select>
-        <button type="submit">Link</button>
-      </form>
+      {canWriteScreen && (
+        <form action={linkDocumentAction.bind(null, spec.code)} className="inline">
+          <select name="documentCode" required aria-label="Document to link">
+            <option value="">link a document…</option>
+            {docs
+              .filter((d) => !spec.documents.some((linked) => linked.document_code === d.code))
+              .map((d) => (
+                <option key={d.code} value={d.code}>
+                  {d.code} — {d.title}
+                </option>
+              ))}
+          </select>
+          <button type="submit">Link</button>
+        </form>
+      )}
 
       <h2>Impact preview</h2>
       {impact.impacted.length === 0 ? (

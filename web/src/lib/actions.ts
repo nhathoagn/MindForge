@@ -4,7 +4,128 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { api } from "./api";
+import { api, type Role } from "./api";
+import { clearSessionCookie, setSessionCookie } from "./auth";
+
+export interface ActionState {
+  error?: string;
+  ok?: string;
+}
+
+export interface TokenActionState {
+  error?: string;
+  token?: string;
+  name?: string;
+}
+
+export async function loginAction(
+  _prev: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  const email = String(formData.get("email") ?? "").trim();
+  const password = String(formData.get("password") ?? "");
+  if (!email || !password) {
+    return { error: "Vui lòng nhập email và mật khẩu" };
+  }
+  try {
+    const res = await api.login({ email, password });
+    await setSessionCookie(res.token, res.expiresAt);
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+  redirect("/");
+}
+
+export async function registerAction(
+  _prev: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  const email = String(formData.get("email") ?? "").trim();
+  const name = String(formData.get("name") ?? "").trim();
+  const password = String(formData.get("password") ?? "");
+  const confirm = String(formData.get("confirmPassword") ?? "");
+  if (!email || !name || !password) {
+    return { error: "Vui lòng điền đầy đủ thông tin" };
+  }
+  if (password.length < 8) {
+    return { error: "Mật khẩu phải có ít nhất 8 ký tự" };
+  }
+  if (password !== confirm) {
+    return { error: "Mật khẩu xác nhận không khớp" };
+  }
+  try {
+    const res = await api.register({ email, name, password });
+    await setSessionCookie(res.token, res.expiresAt);
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+  redirect("/");
+}
+
+export async function logoutAction(): Promise<void> {
+  try {
+    await api.logout();
+  } catch {
+    // ignore logout API failure when clearing cookie
+  }
+  await clearSessionCookie();
+  redirect("/login");
+}
+
+export async function createTokenAction(
+  _prev: TokenActionState,
+  formData: FormData,
+): Promise<TokenActionState> {
+  const name = String(formData.get("name") ?? "").trim();
+  if (!name) return { error: "Vui lòng nhập tên token" };
+  try {
+    const created = await api.createToken(name);
+    revalidatePath("/account");
+    return { token: created.token, name: created.name };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function revokeTokenAction(id: string): Promise<void> {
+  await api.revokeToken(id);
+  revalidatePath("/account");
+}
+
+export async function createUserAction(
+  _prev: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  const email = String(formData.get("email") ?? "").trim();
+  const name = String(formData.get("name") ?? "").trim();
+  const password = String(formData.get("password") ?? "");
+  const role = String(formData.get("role") ?? "viewer") as Role;
+  if (!email || !name || !password) {
+    return { error: "Vui lòng điền đầy đủ thông tin" };
+  }
+  if (password.length < 8) {
+    return { error: "Mật khẩu phải có ít nhất 8 ký tự" };
+  }
+  try {
+    await api.createUser({ email, name, password, role });
+    revalidatePath("/users");
+    return { ok: `Đã tạo tài khoản ${email} (${role})` };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function updateUserRoleAction(userId: string, formData: FormData): Promise<void> {
+  const role = String(formData.get("role") ?? "") as Role;
+  if (!role) return;
+  await api.updateUserRole(userId, role);
+  revalidatePath("/users");
+}
+
+export async function toggleUserStatusAction(userId: string, isActive: boolean): Promise<void> {
+  await api.updateUserStatus(userId, isActive);
+  revalidatePath("/users");
+}
 
 export async function releaseDocumentAction(code: string): Promise<void> {
   await api.releaseDocument(code);

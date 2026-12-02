@@ -2,6 +2,7 @@
 import Link from "next/link";
 import { api } from "@/lib/api";
 import { createTaskAction } from "@/lib/actions";
+import { hasPermission, requireUser } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
@@ -12,33 +13,37 @@ function statusBadge(status: string): string {
 }
 
 export default async function TasksPage() {
+  const user = await requireUser();
   const [tasks, docs] = await Promise.all([api.tasks(), api.documents()]);
+  const canCreateTask = hasPermission(user, "task:create");
   return (
     <>
       <h1>Tasks</h1>
 
-      <div className="card">
-        <form action={createTaskAction}>
-          <div className="row">
-            <div className="grow">
-              <input type="text" name="intent" placeholder="Intent — việc cần làm" required />
+      {canCreateTask && (
+        <div className="card">
+          <form action={createTaskAction}>
+            <div className="row">
+              <div className="grow">
+                <input type="text" name="intent" placeholder="Intent — việc cần làm" required />
+              </div>
+              <select name="gate" defaultValue="reviewer">
+                <option value="reviewer">gate: reviewer</option>
+                <option value="assignee">gate: assignee</option>
+              </select>
+              <button type="submit">New task</button>
             </div>
-            <select name="gate" defaultValue="reviewer">
-              <option value="reviewer">gate: reviewer</option>
-              <option value="assignee">gate: assignee</option>
-            </select>
-            <button type="submit">New task</button>
-          </div>
-          <div className="row" style={{ marginTop: 8 }}>
-            <span className="muted">scope documents:</span>
-            {docs.map((d) => (
-              <label key={d.id} style={{ whiteSpace: "nowrap" }}>
-                <input type="checkbox" name="doc" value={d.code} style={{ width: "auto" }} /> {d.code}
-              </label>
-            ))}
-          </div>
-        </form>
-      </div>
+            <div className="row" style={{ marginTop: 8 }}>
+              <span className="muted">scope documents:</span>
+              {docs.map((d) => (
+                <label key={d.id} style={{ whiteSpace: "nowrap" }}>
+                  <input type="checkbox" name="doc" value={d.code} style={{ width: "auto" }} /> {d.code}
+                </label>
+              ))}
+            </div>
+          </form>
+        </div>
+      )}
 
       <table>
         <thead>

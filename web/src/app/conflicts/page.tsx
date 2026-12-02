@@ -1,10 +1,12 @@
 // conflicts/page.tsx — xung đột giữa các tài liệu đã release.
 import Link from "next/link";
 import { api } from "@/lib/api";
+import { requireUser } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
 export default async function ConflictsPage() {
+  await requireUser();
   const { total, conflicts } = await api.conflicts();
   return (
     <>

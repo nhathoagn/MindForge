@@ -2,6 +2,7 @@
 import Link from "next/link";
 import { api } from "@/lib/api";
 import { upsertScreenAction } from "@/lib/actions";
+import { hasPermission, requireUser } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
@@ -10,6 +11,7 @@ export default async function ScreensPage({
 }: {
   searchParams: Promise<{ group?: string; type?: string; status?: string }>;
 }) {
+  const user = await requireUser();
   const filter = await searchParams;
   const [screens, allScreens] = await Promise.all([
     api.screens({
@@ -20,6 +22,7 @@ export default async function ScreensPage({
     api.screens(),
   ]);
   const modules = [...new Set(allScreens.map((s) => s.module).filter((m): m is string => m !== null))].sort();
+  const canWriteScreen = hasPermission(user, "screen:write");
 
   return (
     <>
@@ -88,30 +91,34 @@ export default async function ScreensPage({
         </table>
       )}
 
-      <h2>Add or update screen</h2>
-      <form action={upsertScreenAction} className="card">
-        <div className="row">
-          <input type="text" name="code" placeholder="Code (CA3020)" required style={{ width: 140 }} aria-label="Screen code" />
-          <input type="text" name="name" placeholder="Name" required className="grow" aria-label="Screen name" />
-        </div>
-        <div className="row" style={{ marginTop: 8 }}>
-          <select name="type" defaultValue="detail" aria-label="Screen type">
-            <option value="detail">detail</option>
-            <option value="list">list</option>
-            <option value="report">report</option>
-            <option value="input">input</option>
-          </select>
-          <input type="text" name="module" placeholder="Module" style={{ width: 160 }} aria-label="Module" />
-          <input type="text" name="uiLink" placeholder="UI link (Figma…)" className="grow" aria-label="UI link" />
-        </div>
-        <div className="row" style={{ marginTop: 8 }}>
-          <input type="text" name="description" placeholder="Description" className="grow" aria-label="Description" />
-          <label className="muted">
-            <input type="checkbox" name="isEntry" /> entry point
-          </label>
-          <button type="submit">Save</button>
-        </div>
-      </form>
+      {canWriteScreen && (
+        <>
+          <h2>Add or update screen</h2>
+          <form action={upsertScreenAction} className="card">
+            <div className="row">
+              <input type="text" name="code" placeholder="Code (CA3020)" required style={{ width: 140 }} aria-label="Screen code" />
+              <input type="text" name="name" placeholder="Name" required className="grow" aria-label="Screen name" />
+            </div>
+            <div className="row" style={{ marginTop: 8 }}>
+              <select name="type" defaultValue="detail" aria-label="Screen type">
+                <option value="detail">detail</option>
+                <option value="list">list</option>
+                <option value="report">report</option>
+                <option value="input">input</option>
+              </select>
+              <input type="text" name="module" placeholder="Module" style={{ width: 160 }} aria-label="Module" />
+              <input type="text" name="uiLink" placeholder="UI link (Figma…)" className="grow" aria-label="UI link" />
+            </div>
+            <div className="row" style={{ marginTop: 8 }}>
+              <input type="text" name="description" placeholder="Description" className="grow" aria-label="Description" />
+              <label className="muted">
+                <input type="checkbox" name="isEntry" /> entry point
+              </label>
+              <button type="submit">Save</button>
+            </div>
+          </form>
+        </>
+      )}
     </>
   );
 }

@@ -1,6 +1,7 @@
 // search/page.tsx — full-text search qua REST API; query truyền bằng URL param.
 import Link from "next/link";
 import { api, type SearchResult } from "@/lib/api";
+import { requireUser } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
@@ -9,6 +10,7 @@ export default async function SearchPage({
 }: {
   searchParams: Promise<{ q?: string }>;
 }) {
+  await requireUser();
   const { q } = await searchParams;
   const query = q?.trim() ?? "";
   let result: SearchResult | null = null;

@@ -8,13 +8,19 @@ import {
   rejectPlanAction,
   reopenTaskAction,
 } from "@/lib/actions";
+import { hasPermission, requireUser } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
 export default async function TaskDetailPage({ params }: { params: Promise<{ code: string }> }) {
+  const user = await requireUser();
   const { code } = await params;
   const [task, gate] = await Promise.all([api.task(code), api.gate(code)]);
   const plan = gate.plan;
+  const canRebase = hasPermission(user, "task:rebase");
+  const canReview = hasPermission(user, "task:review");
+  const canApprove =
+    canReview || (hasPermission(user, "task:work") && gate.gatePolicy === "assignee");
 
   return (
     <>
@@ -56,11 +62,13 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ cod
               ))}
             </tbody>
           </table>
-          <form action={rebaseTaskAction.bind(null, task.code)}>
-            <button type="submit" className="secondary">
-              Rebase to latest releases
-            </button>
-          </form>
+          {canRebase && (
+            <form action={rebaseTaskAction.bind(null, task.code)}>
+              <button type="submit" className="secondary">
+                Rebase to latest releases
+              </button>
+            </form>
+          )}
         </div>
       )}
 
@@ -121,25 +129,29 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ cod
             </p>
           )}
 
-          {plan.status === "pending" && (
+          {plan.status === "pending" && (canApprove || canReview) && (
             <div className="actions">
-              <form action={approvePlanAction.bind(null, task.code, plan.id)} className="inline">
-                <input type="text" name="note" placeholder="note (optional)" />
-                <button type="submit">Approve</button>
-              </form>
-              <form action={rejectPlanAction.bind(null, task.code, plan.id)} className="inline">
-                <input type="text" name="note" placeholder="reason" />
-                <button type="submit" className="danger">
-                  Reject
-                </button>
-              </form>
+              {canApprove && (
+                <form action={approvePlanAction.bind(null, task.code, plan.id)} className="inline">
+                  <input type="text" name="note" placeholder="note (optional)" />
+                  <button type="submit">Approve</button>
+                </form>
+              )}
+              {canReview && (
+                <form action={rejectPlanAction.bind(null, task.code, plan.id)} className="inline">
+                  <input type="text" name="note" placeholder="reason" />
+                  <button type="submit" className="danger">
+                    Reject
+                  </button>
+                </form>
+              )}
             </div>
           )}
           <p className="muted">evidence submitted: {gate.evidenceCount}</p>
         </div>
       )}
 
-      {task.status === "in_review" && (
+      {task.status === "in_review" && canReview && (
         <div className="actions">
           <form action={doneTaskAction.bind(null, task.code)}>
             <button type="submit">Close task (done)</button>
@@ -151,7 +163,7 @@ export default async function TaskDetailPage({ params }: { params: Promise<{ cod
           </form>
         </div>
       )}
-      {task.status === "done" && (
+      {task.status === "done" && canReview && (
         <form action={reopenTaskAction.bind(null, task.code)}>
           <button type="submit" className="secondary">
             Reopen

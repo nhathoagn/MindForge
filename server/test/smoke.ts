@@ -523,18 +523,91 @@ DA1040,Shipment report,report,shipping,false
     }
     assert(apiUp, "REST API health endpoint responds");
 
+    const baseUrl = `http://localhost:${apiPort}`;
     const zCreated = z.object({ code: z.string(), status: z.string().optional() }).passthrough();
+    const zAuthRes = z
+      .object({
+        token: z.string(),
+        expiresAt: z.string(),
+        user: z.object({ id: z.string(), email: z.string(), role: z.string() }).passthrough(),
+      })
+      .passthrough();
 
-    const docsRes = await fetch(`http://localhost:${apiPort}/api/documents`);
+    async function apiJson(path: string, opts: { method?: string; token?: string; body?: unknown } = {}) {
+      const headers: Record<string, string> = { "content-type": "application/json" };
+      if (opts.token) headers["authorization"] = `Bearer ${opts.token}`;
+      const r = await fetch(`${baseUrl}${path}`, {
+        method: opts.method ?? "GET",
+        headers,
+        body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      });
+      const data: unknown = await r.json().catch(() => null);
+      return { status: r.status, ok: r.ok, data };
+    }
+
+    // unauthenticated request rejected
+    const unauthRes = await apiJson("/api/documents");
+    assert(unauthRes.status === 401, "API rejects unauthenticated /api/documents with 401");
+
+    // open registration: first user becomes admin, second becomes viewer
+    const regAdmin = await apiJson("/api/auth/register", {
+      method: "POST",
+      body: { email: "admin@example.com", name: "Admin", password: "password123" },
+    });
+    const adminAuth = zAuthRes.parse(regAdmin.data);
+    assert(regAdmin.status === 201 && adminAuth.user.role === "admin", "first registered user becomes admin");
+    const adminToken = adminAuth.token;
+
+    const regViewer = await apiJson("/api/auth/register", {
+      method: "POST",
+      body: { email: "viewer@example.com", name: "Viewer", password: "password123" },
+    });
+    const viewerAuth = zAuthRes.parse(regViewer.data);
+    assert(regViewer.status === 201 && viewerAuth.user.role === "viewer", "second registered user defaults to viewer");
+    const viewerToken = viewerAuth.token;
+
+    // viewer can read, cannot write or manage users
+    const viewerDocs = await apiJson("/api/documents", { token: viewerToken });
+    assert(viewerDocs.status === 200, "viewer can read /api/documents");
+    const viewerCreateTask = await apiJson("/api/tasks", {
+      method: "POST",
+      token: viewerToken,
+      body: { intent: "Should fail", scopeDocuments: ["ORD-101"] },
+    });
+    assert(viewerCreateTask.status === 403, "viewer blocked from creating task with 403");
+    const viewerUsers = await apiJson("/api/users", { token: viewerToken });
+    assert(viewerUsers.status === 403, "viewer blocked from /api/users with 403");
+
+    // admin creates ba, reviewer, dev accounts and logs them in
+    const createRoleUser = async (email: string, name: string, role: string) => {
+      const c = await apiJson("/api/users", {
+        method: "POST",
+        token: adminToken,
+        body: { email, name, password: "password123", role },
+      });
+      assert(c.status === 201, `admin creates ${role} user`);
+      const l = await apiJson("/api/auth/login", {
+        method: "POST",
+        body: { email, password: "password123" },
+      });
+      return zAuthRes.parse(l.data);
+    };
+    const baAuth = await createRoleUser("ba@example.com", "BA", "ba");
+    const reviewerAuth = await createRoleUser("reviewer@example.com", "Reviewer", "reviewer");
+    const devAuth = await createRoleUser("dev@example.com", "Dev", "dev");
+
+    const docsRes = await fetch(`${baseUrl}/api/documents`, {
+      headers: { authorization: `Bearer ${baAuth.token}` },
+    });
     const docsList = z.array(z.object({ code: z.string() }).passthrough()).parse(await docsRes.json());
     assert(
       docsList.some((d) => d.code === "ORD-101") && docsList.some((d) => d.code === "COMMON-DATES"),
       "API lists imported documents",
     );
 
-    const searchRes = await fetch(`http://localhost:${apiPort}/api/search`, {
+    const searchRes = await fetch(`${baseUrl}/api/search`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", authorization: `Bearer ${devAuth.token}` },
       body: JSON.stringify({ queries: ["fiscal year"] }),
     });
     const apiSearch = zSearch.parse(await searchRes.json());
@@ -543,108 +616,183 @@ DA1040,Shipment report,report,shipping,false
       "API full-text search works over shared core",
     );
 
-    // một vòng task hoàn chỉnh qua HTTP: new → start → plan → approve → evidence → result → done
+    // một vòng task hoàn chỉnh qua HTTP theo đúng vai trò: ba tạo → dev làm → reviewer duyệt/đóng
     const newTask = zCreated.parse(
-      await (
-        await fetch(`http://localhost:${apiPort}/api/tasks`, {
+      (
+        await apiJson("/api/tasks", {
           method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ intent: "API roundtrip", scopeDocuments: ["ORD-101"], code: "T-API" }),
+          token: baAuth.token,
+          body: { intent: "API roundtrip", scopeDocuments: ["ORD-101"], code: "T-API" },
         })
-      ).json(),
+      ).data,
     );
-    assert(newTask.code === "T-API", "API creates task");
+    assert(newTask.code === "T-API", "BA creates task via API");
     const startApi = z.object({ ready: z.literal(true) }).passthrough().parse(
-      await (
-        await fetch(`http://localhost:${apiPort}/api/tasks/T-API/start`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: "{}",
-        })
-      ).json(),
+      (await apiJson("/api/tasks/T-API/start", { method: "POST", token: devAuth.token, body: {} })).data,
     );
     // task tạo sau release v2 nên baseline = 2 → ready ngay
-    assert(startApi.ready === true, "API start_work ready for fresh task", startApi);
+    assert(startApi.ready === true, "dev start_work ready for fresh task", startApi);
 
     const planApi = zPlan.parse(
-      await (
-        await fetch(`http://localhost:${apiPort}/api/tasks/T-API/plans`, {
+      (
+        await apiJson("/api/tasks/T-API/plans", {
           method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
+          token: devAuth.token,
+          body: {
             summary: "api test plan",
             willDo: ["nothing real"],
             wontDo: [],
             specRefs: ["ORD-101#validation"],
             risk: "low",
             files: ["src/api-test.ts"],
-          }),
+          },
         })
-      ).json(),
+      ).data,
     );
     const apiPlanId = planApi.planId;
     assert(typeof apiPlanId === "number" && planApi.status === "pending", "API plan pending (reviewer policy)");
     if (typeof apiPlanId !== "number") throw new Error("no api planId");
 
-    const approveRes = await fetch(`http://localhost:${apiPort}/api/tasks/T-API/plans/${apiPlanId}/approve`, {
+    // dev cannot approve reviewer-gated plan
+    const devApproveRes = await apiJson(`/api/tasks/T-API/plans/${apiPlanId}/approve`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ note: "looks fine" }),
+      token: devAuth.token,
+      body: { note: "self approve" },
     });
-    assert(approveRes.ok, "API approves plan");
+    assert(devApproveRes.status === 403, "dev blocked from approving reviewer-gated plan with 403");
+
+    const approveRes = await apiJson(`/api/tasks/T-API/plans/${apiPlanId}/approve`, {
+      method: "POST",
+      token: reviewerAuth.token,
+      body: { note: "looks fine" },
+    });
+    assert(approveRes.ok, "reviewer approves plan via API");
 
     const evApi = zEvidence.parse(
-      await (
-        await fetch(`http://localhost:${apiPort}/api/tasks/T-API/evidence`, {
+      (
+        await apiJson("/api/tasks/T-API/evidence", {
           method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
+          token: devAuth.token,
+          body: {
             planId: apiPlanId,
             coverage: [{ section: "validation", status: "DONE", proof: "test evidence" }],
-          }),
+          },
         })
-      ).json(),
+      ).data,
     );
-    assert(evApi.accepted === true, "API accepts evidence");
+    assert(evApi.accepted === true, "dev submits evidence via API");
 
     const resultRes = zReport.parse(
-      await (
-        await fetch(`http://localhost:${apiPort}/api/tasks/T-API/result`, {
+      (
+        await apiJson("/api/tasks/T-API/result", {
           method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ summary: "api roundtrip complete" }),
+          token: devAuth.token,
+          body: { summary: "api roundtrip complete" },
         })
-      ).json(),
+      ).data,
     );
-    assert(resultRes.status === "in_review", "API report_result moves to in_review");
+    assert(resultRes.status === "in_review", "dev report_result moves to in_review");
 
     const doneRes = zCreated.parse(
-      await (
-        await fetch(`http://localhost:${apiPort}/api/tasks/T-API/done`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: "{}",
-        })
-      ).json(),
+      (await apiJson("/api/tasks/T-API/done", { method: "POST", token: reviewerAuth.token, body: {} })).data,
     );
-    assert(doneRes.status === "done", "API closes task");
+    assert(doneRes.status === "done", "reviewer closes task via API");
+
+    // reviewer cannot release documents
+    const revRel = await apiJson("/api/documents/ORD-101/release", {
+      method: "POST",
+      token: reviewerAuth.token,
+    });
+    assert(revRel.status === 403, "reviewer blocked from releasing document with 403");
 
     // shape sai → 400 có message, không phải 500
-    const badRes = await fetch(`http://localhost:${apiPort}/api/tasks`, {
+    const badRes = await apiJson("/api/tasks", {
       method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ nope: true }),
+      token: baAuth.token,
+      body: { nope: true },
     });
     assert(badRes.status === 400, "API rejects invalid body with 400");
 
     // không tìm thấy → 404
-    const missRes = await fetch(`http://localhost:${apiPort}/api/documents/NOPE/spec`);
+    const missRes = await apiJson("/api/documents/NOPE/spec", { token: adminToken });
     assert(missRes.status === 404, "API returns 404 for unknown document");
 
     // screens qua API
-    const scrRes = await fetch(`http://localhost:${apiPort}/api/screens?group=sales`);
-    const scrRows = z.array(z.object({ code: z.string() }).passthrough()).parse(await scrRes.json());
+    const scrRes = await apiJson("/api/screens?group=sales", { token: viewerToken });
+    const scrRows = z.array(z.object({ code: z.string() }).passthrough()).parse(scrRes.data);
     assert(scrRows.length === 2, "API screens endpoint shares same core data");
+
+    // Personal/MCP token minting, MCP MF_TOKEN RBAC, and token revocation
+    const zTokenCreated = z.object({ id: z.string(), token: z.string() }).passthrough();
+    const viewerMcpTok = zTokenCreated.parse(
+      (await apiJson("/api/auth/tokens", { method: "POST", token: viewerToken, body: { name: "mcp-viewer" } })).data,
+    );
+    const devMcpTok = zTokenCreated.parse(
+      (await apiJson("/api/auth/tokens", { method: "POST", token: devAuth.token, body: { name: "mcp-dev" } })).data,
+    );
+    assert(viewerMcpTok.token.startsWith("mfp_"), "created personal token has mfp_ prefix");
+
+    const runMcpWithToken = async (tok: string, fn: (c: Client) => Promise<void>) => {
+      const c = new Client({ name: "smoke-mcp-auth", version: "0.0.1" });
+      const tr = new StdioClientTransport({
+        command: tsxBin,
+        args: [join(root, "src", "mcp", "main.ts")],
+        env: { MF_DATABASE_URL: dbUrl, MF_TOKEN: tok, PATH: process.env.PATH ?? "" },
+        cwd: root,
+        stderr: "pipe",
+      });
+      await c.connect(tr);
+      try {
+        await fn(c);
+      } finally {
+        await c.close();
+      }
+    };
+
+    await runMcpWithToken(viewerMcpTok.token, async (vc) => {
+      const r1 = await vc.callTool({ name: "get_my_tasks", arguments: {} });
+      assert(!r1.isError, "MCP with viewer MF_TOKEN allows read tool get_my_tasks");
+      const r2 = await vc.callTool({ name: "start_work", arguments: { taskCode: "T-001" } });
+      assert(r2.isError === true, "MCP with viewer MF_TOKEN blocks start_work");
+      const r3 = await vc.callTool({ name: "release_document", arguments: { documentCode: "ORD-101" } });
+      assert(r3.isError === true, "MCP with viewer MF_TOKEN blocks release_document");
+    });
+
+    await runMcpWithToken(devMcpTok.token, async (dc) => {
+      const r1 = await dc.callTool({ name: "get_my_tasks", arguments: {} });
+      assert(!r1.isError, "MCP with dev MF_TOKEN allows read tool get_my_tasks");
+      const r2 = await dc.callTool({ name: "release_document", arguments: { documentCode: "ORD-101" } });
+      assert(r2.isError === true, "MCP with dev MF_TOKEN blocks release_document");
+    });
+
+    // revoke token + verify 401
+    const revokeRes = await apiJson(`/api/auth/tokens/${viewerMcpTok.id}/revoke`, {
+      method: "POST",
+      token: viewerToken,
+    });
+    assert(revokeRes.ok, "viewer revokes own personal token");
+    const revokedMe = await apiJson("/api/auth/me", { token: viewerMcpTok.token });
+    assert(revokedMe.status === 401, "revoked personal token rejected with 401");
+
+    // logout invalidates session token
+    const logoutRes = await apiJson("/api/auth/logout", { method: "POST", token: viewerToken });
+    assert(logoutRes.ok, "viewer logout succeeds");
+    const afterLogoutMe = await apiJson("/api/auth/me", { token: viewerToken });
+    assert(afterLogoutMe.status === 401, "session token rejected with 401 after logout");
+
+    // last-admin guard
+    const demoteLastAdmin = await apiJson(`/api/users/${adminAuth.user.id}/role`, {
+      method: "POST",
+      token: adminToken,
+      body: { role: "viewer" },
+    });
+    assert(demoteLastAdmin.status === 400, "cannot demote the last active admin");
+
+    // CLI user list + --as RBAC check
+    const cliUsers = cli(["user", "list"]);
+    assert(cliUsers.code === 0 && Array.isArray(cliUsers.json), "CLI user list works");
+    const cliViewerBlocked = cli(["--as", "viewer@example.com", "doc", "release", "ORD-101"]);
+    assert(cliViewerBlocked.code !== 0, "CLI --as viewer blocks doc release");
   } finally {
     apiProc.kill();
   }

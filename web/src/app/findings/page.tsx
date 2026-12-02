@@ -2,6 +2,7 @@
 import Link from "next/link";
 import { api } from "@/lib/api";
 import { answerFindingAction, rejectFindingAction } from "@/lib/actions";
+import { hasPermission, requireUser } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
@@ -10,9 +11,11 @@ export default async function FindingsPage({
 }: {
   searchParams: Promise<{ status?: string }>;
 }) {
+  const user = await requireUser();
   const { status } = await searchParams;
   const findings = await api.findings(status ?? "open");
   const statuses = ["open", "answered", "rejected", "closed"];
+  const canDecide = hasPermission(user, "finding:decide");
 
   return (
     <>
@@ -51,7 +54,7 @@ export default async function FindingsPage({
               <span className="badge ok">{f.status}</span> {f.answer}
             </p>
           )}
-          {f.status === "open" && (
+          {f.status === "open" && canDecide && (
             <div className="actions">
               <form action={answerFindingAction.bind(null, f.id)} className="inline">
                 <input type="text" name="answer" placeholder="answer — quyết định của BA" required />

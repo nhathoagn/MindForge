@@ -1,5 +1,6 @@
 // api.ts — fetch wrapper tới REST API của server. Chỉ chạy phía server (server components/actions).
 // Base URL: MF_API hoặc http://localhost:8787.
+import { cookies } from "next/headers";
 
 const BASE = process.env.MF_API ?? "http://localhost:8787";
 
@@ -13,9 +14,22 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers);
+  if (!headers.has("content-type")) {
+    headers.set("content-type", "application/json");
+  }
+  if (!headers.has("authorization")) {
+    try {
+      const store = await cookies();
+      const token = store.get("mf_session")?.value;
+      if (token) headers.set("authorization", `Bearer ${token}`);
+    } catch {
+      // ignore outside request context
+    }
+  }
   const res = await fetch(`${BASE}${path}`, {
     ...init,
-    headers: { "content-type": "application/json", ...init?.headers },
+    headers,
     cache: "no-store",
   });
   const body: unknown = await res.json().catch(() => null);
@@ -27,6 +41,50 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(res.status, message);
   }
   return body as T;
+}
+
+export type Role = "admin" | "ba" | "reviewer" | "dev" | "viewer";
+
+export type Permission =
+  | "read"
+  | "doc:write"
+  | "screen:write"
+  | "task:create"
+  | "task:work"
+  | "task:review"
+  | "task:rebase"
+  | "finding:propose"
+  | "finding:decide"
+  | "user:manage";
+
+export interface UserView {
+  id: string;
+  email: string;
+  name: string;
+  role: Role;
+  isActive: boolean;
+  permissions: Permission[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AuthResponse {
+  token: string;
+  expiresAt: string;
+  user: UserView;
+}
+
+export interface ApiTokenView {
+  id: string;
+  name: string;
+  tokenPrefix: string;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+}
+
+export interface CreatedApiTokenView extends ApiTokenView {
+  token: string;
 }
 
 export interface DocRow {
@@ -250,6 +308,35 @@ export const api = {
     condition?: string;
     role?: "main" | "side";
   }) => request(`/api/screens/transitions`, { method: "POST", body: JSON.stringify(body) }),
+
+  // auth & users
+  register: (body: { email: string; name: string; password: string }) =>
+    request<AuthResponse>("/api/auth/register", { method: "POST", body: JSON.stringify(body) }),
+  login: (body: { email: string; password: string }) =>
+    request<AuthResponse>("/api/auth/login", { method: "POST", body: JSON.stringify(body) }),
+  logout: () => request<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
+  me: () => request<{ user: UserView }>("/api/auth/me"),
+  tokens: () => request<ApiTokenView[]>("/api/auth/tokens"),
+  createToken: (name: string) =>
+    request<CreatedApiTokenView>("/api/auth/tokens", {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    }),
+  revokeToken: (id: string) =>
+    request<ApiTokenView>(`/api/auth/tokens/${encodeURIComponent(id)}/revoke`, { method: "POST" }),
+  users: () => request<UserView[]>("/api/users"),
+  createUser: (body: { email: string; name: string; password: string; role: Role }) =>
+    request<UserView>("/api/users", { method: "POST", body: JSON.stringify(body) }),
+  updateUserRole: (id: string, role: Role) =>
+    request<UserView>(`/api/users/${encodeURIComponent(id)}/role`, {
+      method: "POST",
+      body: JSON.stringify({ role }),
+    }),
+  updateUserStatus: (id: string, isActive: boolean) =>
+    request<UserView>(`/api/users/${encodeURIComponent(id)}/status`, {
+      method: "POST",
+      body: JSON.stringify({ isActive }),
+    }),
 };
 export interface ScreenRow {
   id: string;

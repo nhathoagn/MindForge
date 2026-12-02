@@ -43,6 +43,19 @@ npm run build && npm start   # → http://localhost:3100
 Biến môi trường: `MF_DATABASE_URL` (mặc định `postgres://postgres:postgres@localhost:15432/mindforge`),
 `MF_PORT` (mặc định 8787), `MF_API` phía web (mặc định `http://localhost:8787`).
 
+## Xác thực & Phân quyền (RBAC)
+
+- **Vai trò domain**:
+  - `admin`: toàn quyền + quản lý người dùng/vai trò (`/users`).
+  - `ba`: quản lý document (`import`/`release`), screen/transition, tạo task, rebase, trả lời/từ chối finding.
+  - `reviewer`: duyệt/từ chối plan, rebase, đóng/mở lại task (`done`/`reopen`).
+  - `dev`: đọc spec, thực hiện task (`start_work`, `submit_plan`, `submit_evidence`, `report_review`/`report_result`), duyệt plan khi `gate_policy = assignee`, `propose_finding`.
+  - `viewer`: chỉ đọc.
+- **Đăng ký**: tài khoản đầu tiên tự động là `admin`; các tài khoản đăng ký sau mặc định là `viewer` (admin phân quyền qua `/users` hoặc CLI).
+- **Web UI & REST API**: bắt buộc đăng nhập (`/login`, `/register`); quản lý Personal/MCP Token tại `/account`.
+- **MCP**: mặc định chạy local với quyền `admin`. Truyền `MF_TOKEN=<mfp_...>` (hoặc `MF_REQUIRE_MCP_AUTH=true`) để ép MCP server xác thực và kiểm tra phân quyền theo vai trò chủ token.
+- **CLI**: mặc định chạy local với quyền `admin`; hỗ trợ `--token <token>` hoặc `--as <email>`, và các lệnh `user register|list|role|activate|deactivate`, `token create|list|revoke`.
+
 ## MCP cho agent
 
 `.claude.json` hoặc tương đương:

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { api } from "@/lib/api";
 import { releaseDocumentAction } from "@/lib/actions";
+import { hasPermission, requireUser } from "@/lib/auth";
 import { renderMarkdown } from "@/lib/markdown";
 
 export const dynamic = "force-dynamic";
@@ -14,6 +15,7 @@ export default async function DocumentDetailPage({
   params: Promise<{ code: string }>;
   searchParams: Promise<{ section?: string }>;
 }) {
+  const user = await requireUser();
   const { code } = await params;
   const { section } = await searchParams;
   const [map, spec] = await Promise.all([
@@ -21,6 +23,7 @@ export default async function DocumentDetailPage({
     api.documentSpec(code, section),
   ]);
   const release = releaseDocumentAction.bind(null, code);
+  const canWriteDoc = hasPermission(user, "doc:write");
 
   return (
     <>
@@ -44,9 +47,11 @@ export default async function DocumentDetailPage({
             )}
           </div>
         </div>
-        <form action={release}>
-          <button type="submit">Release draft</button>
-        </form>
+        {canWriteDoc && (
+          <form action={release}>
+            <button type="submit">Release draft</button>
+          </form>
+        )}
       </div>
 
       {map.outline && (

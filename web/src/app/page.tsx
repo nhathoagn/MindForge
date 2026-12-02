@@ -1,10 +1,24 @@
 // page.tsx — overview: số liệu tổng và việc cần làm ngay.
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { api, type DocRow, type FindingRow, type TaskView } from "@/lib/api";
+import { getAuthState } from "@/lib/auth";
 
 export const dynamic = "force-dynamic";
 
 export default async function OverviewPage() {
+  const { user, apiError } = await getAuthState();
+  if (apiError) {
+    return (
+      <div className="error-box">
+        Không kết nối được REST API: {apiError}. Chạy <code>npm run api</code> trong <code>server/</code> trước.
+      </div>
+    );
+  }
+  if (!user) {
+    redirect("/login");
+  }
+
   let error: string | null = null;
   let docs: DocRow[] = [];
   let tasks: TaskView[] = [];

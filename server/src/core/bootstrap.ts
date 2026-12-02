@@ -4,6 +4,7 @@ import "reflect-metadata";
 import { NestFactory } from "@nestjs/core";
 import type { INestApplicationContext } from "@nestjs/common";
 import { CoreModule } from "./core.module.ts";
+import { AuthService } from "./auth.service.ts";
 import { DocumentsService } from "./documents.service.ts";
 import { DocSearchService } from "./docsearch.service.ts";
 import { FindingsService } from "./findings.service.ts";
@@ -11,6 +12,7 @@ import { TasksService } from "./tasks.service.ts";
 import { ScreensService } from "./screens.service.ts";
 
 export interface Core {
+  auth: AuthService;
   documents: DocumentsService;
   docsearch: DocSearchService;
   findings: FindingsService;
@@ -23,6 +25,7 @@ export async function createCore(): Promise<{ app: INestApplicationContext; core
   return {
     app,
     core: {
+      auth: app.get(AuthService),
       documents: app.get(DocumentsService),
       docsearch: app.get(DocSearchService),
       findings: app.get(FindingsService),

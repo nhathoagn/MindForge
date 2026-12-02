@@ -1,12 +1,13 @@
 // mcp/main.ts — MCP server qua stdio. Mỗi tool là một hàm mỏng gọi core; output là JSON text.
 // Core resolve qua Nest application context (cùng DI với REST API và CLI).
-// Chạy: npx tsx src/mcp/main.ts (hoặc npm run mcp). Database: MF_DATABASE_URL.
+// Chạy: npx tsx src/mcp/main.ts (hoặc npm run mcp). Database: MF_DATABASE_URL. Token: MF_TOKEN.
 import "reflect-metadata";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { createCore, type Core } from "../core/bootstrap.ts";
 import { getGuide, GUIDE_TOPICS } from "../core/guides.ts";
+import { assertPermission, hasPermission, type Permission, type Role } from "../core/rbac.ts";
 
 const INSTRUCTIONS = `Personal design-knowledge base with a gated task workflow.
 
@@ -18,12 +19,28 @@ function json(data: unknown): { content: { type: "text"; text: string }[] } {
   return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
 }
 
-
-export function createServer(core: Core): McpServer {
+export function createServer(core: Core, opts: { token?: string } = {}): McpServer {
   const server = new McpServer(
     { name: "mindforge-personal", version: "0.1.0" },
     { instructions: INSTRUCTIONS },
   );
+
+  async function resolveActor(
+    perm: Permission | null,
+    toolName: string,
+  ): Promise<{ email: string; role: Role }> {
+    if (!opts.token) {
+      return { email: "local-mcp", role: "admin" };
+    }
+    const user = await core.auth.authenticateToken(opts.token);
+    if (!user) {
+      throw new Error("unauthorized: invalid or revoked MF_TOKEN");
+    }
+    if (perm) {
+      assertPermission(user, perm, toolName);
+    }
+    return { email: user.email, role: user.role };
+  }
 
   // --- khối A: kho tài liệu ---
 
@@ -34,7 +51,10 @@ export function createServer(core: Core): McpServer {
         "Outline of a released document: sections with anchors, sizes and hashes, plus citations. Read this before spec_document.",
       inputSchema: { documentCode: z.string() },
     },
-    async ({ documentCode }) => json(await core.documents.map(documentCode)),
+    async ({ documentCode }) => {
+      await resolveActor("read", "map_document");
+      return json(await core.documents.map(documentCode));
+    },
   );
 
   server.registerTool(
@@ -48,8 +68,10 @@ export function createServer(core: Core): McpServer {
         maxChars: z.number().optional(),
       },
     },
-    async ({ documentCode, section, maxChars }) =>
-      json(await core.documents.spec(documentCode, { section, maxChars })),
+    async ({ documentCode, section, maxChars }) => {
+      await resolveActor("read", "spec_document");
+      return json(await core.documents.spec(documentCode, { section, maxChars }));
+    },
   );
 
   server.registerTool(
@@ -64,8 +86,10 @@ export function createServer(core: Core): McpServer {
         maxChars: z.number().max(24000).optional(),
       },
     },
-    async ({ queries, documentCodes, limit, maxChars }) =>
-      json(await core.docsearch.search({ queries, documentCodes, limit, maxChars })),
+    async ({ queries, documentCodes, limit, maxChars }) => {
+      await resolveActor("read", "search_documents");
+      return json(await core.docsearch.search({ queries, documentCodes, limit, maxChars }));
+    },
   );
 
   server.registerTool(
@@ -79,8 +103,10 @@ export function createServer(core: Core): McpServer {
         offset: z.number().optional(),
       },
     },
-    async ({ documentCode, limit, offset }) =>
-      json(await core.docsearch.findConflicts({ documentCode, limit, offset })),
+    async ({ documentCode, limit, offset }) => {
+      await resolveActor("read", "find_document_conflicts");
+      return json(await core.docsearch.findConflicts({ documentCode, limit, offset }));
+    },
   );
 
   server.registerTool(
@@ -94,8 +120,10 @@ export function createServer(core: Core): McpServer {
         image: z.number().optional(),
       },
     },
-    async ({ documentCode, section, image }) =>
-      json(await core.documents.images(documentCode, { section, image })),
+    async ({ documentCode, section, image }) => {
+      await resolveActor("read", "document_images");
+      return json(await core.documents.images(documentCode, { section, image }));
+    },
   );
 
   // --- khối B: màn hình và đồ thị ---
@@ -110,7 +138,10 @@ export function createServer(core: Core): McpServer {
         status: z.string().optional(),
       },
     },
-    async ({ group, type, status }) => json(await core.screens.list({ group, type, status })),
+    async ({ group, type, status }) => {
+      await resolveActor("read", "list_screens");
+      return json(await core.screens.list({ group, type, status }));
+    },
   );
 
   server.registerTool(
@@ -120,7 +151,10 @@ export function createServer(core: Core): McpServer {
         "Neighborhood of one screen: incoming/outgoing transitions, sub-screens, linked documents.",
       inputSchema: { screenCode: z.string() },
     },
-    async ({ screenCode }) => json(await core.screens.map(screenCode)),
+    async ({ screenCode }) => {
+      await resolveActor("read", "map_screen");
+      return json(await core.screens.map(screenCode));
+    },
   );
 
   server.registerTool(
@@ -130,7 +164,10 @@ export function createServer(core: Core): McpServer {
         "Detail of one screen: description, linked documents with their latest release, all touching transitions.",
       inputSchema: { screenCode: z.string() },
     },
-    async ({ screenCode }) => json(await core.screens.spec(screenCode)),
+    async ({ screenCode }) => {
+      await resolveActor("read", "spec_screen");
+      return json(await core.screens.spec(screenCode));
+    },
   );
 
   server.registerTool(
@@ -140,7 +177,10 @@ export function createServer(core: Core): McpServer {
         "Whole system map: screens grouped by module plus every transition edge. Feed this to a graph renderer.",
       inputSchema: {},
     },
-    async () => json(await core.screens.mapSystem()),
+    async () => {
+      await resolveActor("read", "map_system");
+      return json(await core.screens.mapSystem());
+    },
   );
 
   server.registerTool(
@@ -153,7 +193,10 @@ export function createServer(core: Core): McpServer {
         maxDepth: z.number().min(1).max(5).optional(),
       },
     },
-    async ({ screenCode, maxDepth }) => json(await core.screens.mapImpact(screenCode, { maxDepth })),
+    async ({ screenCode, maxDepth }) => {
+      await resolveActor("read", "map_impact");
+      return json(await core.screens.mapImpact(screenCode, { maxDepth }));
+    },
   );
 
   server.registerTool(
@@ -166,7 +209,10 @@ export function createServer(core: Core): McpServer {
         image: z.number().optional(),
       },
     },
-    async ({ screenCode, image }) => json(await core.screens.images(screenCode, { image })),
+    async ({ screenCode, image }) => {
+      await resolveActor("read", "screen_images");
+      return json(await core.screens.images(screenCode, { image }));
+    },
   );
 
   // --- khối C: luồng task có gate ---
@@ -178,7 +224,10 @@ export function createServer(core: Core): McpServer {
         "Your unfinished tasks in dependency order, each with its next step and what blocks it.",
       inputSchema: {},
     },
-    async () => json(await core.tasks.myTasks()),
+    async () => {
+      await resolveActor("read", "get_my_tasks");
+      return json(await core.tasks.myTasks());
+    },
   );
 
   server.registerTool(
@@ -187,7 +236,10 @@ export function createServer(core: Core): McpServer {
       description: "Read-only detail of one task: intent, scopes, baseline, findings.",
       inputSchema: { taskCode: z.string() },
     },
-    async ({ taskCode }) => json(await core.tasks.get(taskCode)),
+    async ({ taskCode }) => {
+      await resolveActor("read", "get_task");
+      return json(await core.tasks.get(taskCode));
+    },
   );
 
   server.registerTool(
@@ -200,7 +252,10 @@ export function createServer(core: Core): McpServer {
         section: z.string().optional(),
       },
     },
-    async ({ taskCode, section }) => json(await core.tasks.startWork({ taskCode, section })),
+    async ({ taskCode, section }) => {
+      await resolveActor("task:work", "start_work");
+      return json(await core.tasks.startWork({ taskCode, section }));
+    },
   );
 
   server.registerTool(
@@ -223,7 +278,10 @@ export function createServer(core: Core): McpServer {
         lenses: z.array(z.string()).optional(),
       },
     },
-    async ({ taskCode, ...rest }) => json(await core.tasks.submitPlan({ taskCode, ...rest })),
+    async ({ taskCode, ...rest }) => {
+      await resolveActor("task:work", "submit_plan");
+      return json(await core.tasks.submitPlan({ taskCode, ...rest }));
+    },
   );
 
   server.registerTool(
@@ -238,6 +296,10 @@ export function createServer(core: Core): McpServer {
       },
     },
     async ({ taskCode, planId, note }) => {
+      const actor = await resolveActor(null, "approve_plan");
+      if (!hasPermission(actor.role, "task:work") && !hasPermission(actor.role, "task:review")) {
+        assertPermission(actor, "task:work", "approve_plan");
+      }
       const task = await core.tasks.byCode(taskCode);
       if (!task) throw new Error(`task not found: ${taskCode}`);
       if (task.gate_policy !== "assignee") {
@@ -245,7 +307,8 @@ export function createServer(core: Core): McpServer {
           `gate policy is reviewer: approve on the CLI instead (node src/cli/main.ts task approve ${taskCode} ${planId})`,
         );
       }
-      return json(await core.tasks.approvePlan({ taskCode, planId, note, decidedBy: "assignee-via-mcp" }));
+      const decidedBy = opts.token ? actor.email : "assignee-via-mcp";
+      return json(await core.tasks.approvePlan({ taskCode, planId, note, decidedBy }));
     },
   );
 
@@ -256,7 +319,10 @@ export function createServer(core: Core): McpServer {
         "Current gate state: latest plan with decision, evidence count, and the next step with its actor.",
       inputSchema: { taskCode: z.string() },
     },
-    async ({ taskCode }) => json(await core.tasks.gate(taskCode)),
+    async ({ taskCode }) => {
+      await resolveActor("read", "get_gate");
+      return json(await core.tasks.gate(taskCode));
+    },
   );
 
   server.registerTool(
@@ -288,7 +354,10 @@ export function createServer(core: Core): McpServer {
         outsideFiles: z.array(z.string()).optional(),
       },
     },
-    async (input) => json(await core.tasks.submitEvidence(input)),
+    async (input) => {
+      await resolveActor("task:work", "submit_evidence");
+      return json(await core.tasks.submitEvidence(input));
+    },
   );
 
   server.registerTool(
@@ -302,8 +371,10 @@ export function createServer(core: Core): McpServer {
         note: z.string().optional(),
       },
     },
-    async ({ taskCode, reviewUrls, note }) =>
-      json(await core.tasks.reportReview({ taskCode, reviewUrls, note })),
+    async ({ taskCode, reviewUrls, note }) => {
+      await resolveActor("task:work", "report_review");
+      return json(await core.tasks.reportReview({ taskCode, reviewUrls, note }));
+    },
   );
 
   server.registerTool(
@@ -317,8 +388,10 @@ export function createServer(core: Core): McpServer {
         noMrReason: z.string().optional(),
       },
     },
-    async ({ taskCode, summary, noMrReason }) =>
-      json(await core.tasks.reportResult({ taskCode, summary, noMrReason })),
+    async ({ taskCode, summary, noMrReason }) => {
+      await resolveActor("task:work", "report_result");
+      return json(await core.tasks.reportResult({ taskCode, summary, noMrReason }));
+    },
   );
 
   // --- khối D: phản hồi + hướng dẫn ---
@@ -341,6 +414,7 @@ export function createServer(core: Core): McpServer {
       },
     },
     async ({ taskCode, documentCode, ...rest }) => {
+      await resolveActor("finding:propose", "propose_finding");
       const task = await core.tasks.byCode(taskCode);
       if (!task) throw new Error(`task not found: ${taskCode}`);
       let documentId: string | undefined;
@@ -359,7 +433,10 @@ export function createServer(core: Core): McpServer {
       description: `Guidance text. Topics: ${GUIDE_TOPICS.join(", ")}`,
       inputSchema: { topic: z.string() },
     },
-    async ({ topic }) => json(getGuide(topic)),
+    async ({ topic }) => {
+      await resolveActor("read", "get_guide");
+      return json(getGuide(topic));
+    },
   );
 
   // release_document qua MCP để agent cũng release được khi người dùng yêu cầu;
@@ -371,7 +448,10 @@ export function createServer(core: Core): McpServer {
         "Release the current draft of a document as a new immutable version. Only call when the user asks for a release.",
       inputSchema: { documentCode: z.string() },
     },
-    async ({ documentCode }) => json(await core.documents.release(documentCode)),
+    async ({ documentCode }) => {
+      await resolveActor("doc:write", "release_document");
+      return json(await core.documents.release(documentCode));
+    },
   );
 
   return server;
@@ -379,7 +459,21 @@ export function createServer(core: Core): McpServer {
 
 async function main(): Promise<void> {
   const { app, core } = await createCore();
-  const server = createServer(core);
+  const token = process.env.MF_TOKEN?.trim() || undefined;
+  if (!token && process.env.MF_REQUIRE_MCP_AUTH === "true") {
+    console.error("error: MF_TOKEN is required when MF_REQUIRE_MCP_AUTH=true");
+    await app.close();
+    process.exit(1);
+  }
+  if (token) {
+    const user = await core.auth.authenticateToken(token);
+    if (!user) {
+      console.error("error: invalid or revoked MF_TOKEN");
+      await app.close();
+      process.exit(1);
+    }
+  }
+  const server = createServer(core, { token });
   await server.connect(new StdioServerTransport());
   // giữ app sống; tiến trình chết khi transport đóng (client ngắt)
   void app;
